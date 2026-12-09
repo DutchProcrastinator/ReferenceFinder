@@ -34,6 +34,7 @@ class SubjectSpec:
     query: str
     visual_description: str
     orientation_rule: str = DEFAULT_ORIENTATION_RULE
+    exclude_lookalikes: str = ""
     require_single_item: bool = True
     search_queries: list[str] = field(default_factory=list)
     used_model: str | None = None
@@ -43,15 +44,17 @@ class SubjectSpec:
 def build_describer_prompt(query: str) -> str:
     """Create the prompt asking a small LLM what ``query`` looks like visually."""
     return (
-        f"You are preparing a visual verification specification for an artist/reference image search "
-        f"for the subject: {query!r}.\n"
-        "Describe purely objectively what this subject looks like in a clean reference photograph.\n"
+        f"You are preparing a strict visual verification specification for an artist/reference image search "
+        f"for the exact subject: {query!r}.\n"
+        "Describe purely objectively what this exact subject looks like in a clean reference photograph, "
+        "and clearly distinguish it from closely related or commonly confused items.\n"
         "Respond with ONLY a single JSON object:\n"
         "{\n"
-        '  "visual_description": "2-3 concise sentences describing its physical shape, parts, texture, and visual traits so a vision model can verify it accurately",\n'
+        '  "visual_description": "2-3 concise sentences describing its exact physical shape, parts, texture, and defining visual traits so a vision model can verify it accurately",\n'
+        '  "exclude_lookalikes": "1 concise sentence listing closely related or commonly confused items/variants and their telltale visual clues that MUST be rejected (e.g., extra attachments, buttons, controls, screens, cords, or different subtype shapes)",\n'
         '  "require_single_item": true if this is normally a single object/item (false only if it inherently requires multiple people/things),\n'
-        '  "orientation_rule": "Exact upright placement rule for a clean reference shot (e.g. tip/head/top at the top edge, base/bottom at the bottom edge, not sideways/horizontal or upside down)",\n'
-        '  "search_queries": ["3 to 5 clean image search query variations without text/collages, e.g. \'<subject> isolated\', \'<subject> white background\', \'<subject> studio photo\'"]\n'
+        '  "orientation_rule": "Exact upright placement rule naming which part must be near the TOP edge of the photo and which part must be near the BOTTOM edge (not sideways/horizontal, heavily tilted, or upside down)",\n'
+        '  "search_queries": ["3 to 5 clean image search query variations focused strictly on this exact item without text/collages, e.g. \'<subject> isolated\', \'<subject> white background\', \'<subject> studio photo\'"]\n'
         "}"
     )
 
@@ -61,6 +64,7 @@ def fallback_subject_spec(
     *,
     orientation_override: str | None = None,
     description_override: str | None = None,
+    exclude_override: str | None = None,
     require_single_item: bool = True,
 ) -> SubjectSpec:
     """Build a deterministic fallback specification when no describer model is used."""
@@ -71,6 +75,7 @@ def fallback_subject_spec(
         query=query,
         visual_description=desc,
         orientation_rule=orientation_override or DEFAULT_ORIENTATION_RULE,
+        exclude_lookalikes=(exclude_override or "").strip(),
         require_single_item=require_single_item,
         search_queries=[
             f"{query} isolated",
@@ -92,6 +97,7 @@ def generate_subject_spec(
     auto_start: bool = True,
     orientation_override: str | None = None,
     description_override: str | None = None,
+    exclude_override: str | None = None,
     require_single_override: bool | None = None,
     timeout: float = 60.0,
     client: httpx.Client | None = None,
@@ -102,6 +108,7 @@ def generate_subject_spec(
             query,
             orientation_override=orientation_override,
             description_override=description_override,
+            exclude_override=exclude_override,
             require_single_item=True if require_single_override is None else require_single_override,
         )
 
@@ -130,6 +137,7 @@ def generate_subject_spec(
             return fallback_subject_spec(
                 query,
                 orientation_override=orientation_override,
+                exclude_override=exclude_override,
                 require_single_item=(
                     True if require_single_override is None else require_single_override
                 ),
@@ -149,7 +157,7 @@ def generate_subject_spec(
                     json={
                         "model": model_name,
                         "temperature": 0.2,
-                        "max_tokens": 350,
+                        "max_tokens": 500,
                         "messages": [{"role": "user", "content": build_describer_prompt(query)}],
                     },
                     timeout=timeout,
@@ -174,6 +182,7 @@ def generate_subject_spec(
                 spec = fallback_subject_spec(
                     query,
                     orientation_override=orientation_override,
+                    exclude_override=exclude_override,
                     require_single_item=(
                         True if require_single_override is None else require_single_override
                     ),
@@ -184,6 +193,11 @@ def generate_subject_spec(
 
             visual_desc = str(parsed.get("visual_description") or "").strip()
             orientation = orientation_override or str(parsed.get("orientation_rule") or "").strip()
+            generated_excl = str(parsed.get("exclude_lookalikes") or "").strip()
+            if exclude_override and generated_excl:
+                exclusions = f"{generated_excl} Also exclude: {exclude_override.strip()}"
+            else:
+                exclusions = (exclude_override or generated_excl).strip()
             raw_queries = parsed.get("search_queries")
             extra_queries = (
                 [str(q).strip() for q in raw_queries if isinstance(q, str) and q.strip()]
@@ -201,13 +215,18 @@ def generate_subject_spec(
                 query=query,
                 visual_description=visual_desc or fallback.visual_description,
                 orientation_rule=orientation or DEFAULT_ORIENTATION_RULE,
+                exclude_lookalikes=exclusions,
                 require_single_item=single_flag,
                 search_queries=extra_queries or fallback.search_queries,
                 used_model=model_name,
                 unloaded=unloaded,
             )
 
-        return fallback_subject_spec(query, orientation_override=orientation_override)
+        return fallback_subject_spec(
+            query,
+            orientation_override=orientation_override,
+            exclude_override=exclude_override,
+        )
     finally:
         if owns_client:
             http.close()

@@ -88,6 +88,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Manual visual description of the subject (skips small describer model call).",
     )
     parser.add_argument(
+        "--exclude",
+        default=None,
+        help="Extra lookalikes or unwanted variants to reject (e.g. 'vibrators, buttons, cords').",
+    )
+    parser.add_argument(
         "--criteria",
         default=None,
         help="Extra visual requirement appended to the VLM evaluation prompt.",
@@ -198,7 +203,9 @@ def _format_reject_flags(verdict: VLVerdict) -> str:
         flags.append("multiple-items")
     if not verdict.correct_orientation:
         flags.append("bad-orientation")
-    if not verdict.matches_subject:
+    if verdict.is_excluded_lookalike:
+        flags.append("lookalike")
+    elif not verdict.matches_subject:
         flags.append("mismatch")
     if not verdict.is_clear:
         flags.append("unclear")
@@ -287,6 +294,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
             args.query,
             orientation_override=args.orientation,
             description_override=args.description,
+            exclude_override=args.exclude,
             require_single_item=not args.allow_multiple,
         )
     else:
@@ -301,6 +309,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 auto_start=auto_start,
                 orientation_override=args.orientation,
                 description_override=args.description,
+                exclude_override=args.exclude,
                 require_single_override=require_single_override,
             )
         except LLMConnectionError as exc:
@@ -315,6 +324,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
             print("Subject specification:")
         print(f"  Description: {subject_spec.visual_description}")
         print(f"  Orientation: {subject_spec.orientation_rule}")
+        if subject_spec.exclude_lookalikes:
+            print(f"  Exclusions:  {subject_spec.exclude_lookalikes}")
 
     if args.clean_existing and judge is not None:
         try:

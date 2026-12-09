@@ -59,6 +59,7 @@ python3 -m unittest discover -s tests -v
 - `--allow-multiple`: Allow multiple subjects in one frame (still rejects multi-panel collages).
 - `--orientation`: Override expected upright orientation rule (default: top/tip at top, base/bottom at bottom).
 - `--desc-model` / `--no-describe` / `--description`: Configure, disable, or manually supply the upfront subject description.
+- `--exclude`: Add extra lookalikes or unwanted variants to reject (supplements the describer's automatic lookalike exclusions, e.g. `--exclude "vibrators, buttons, cords"`).
 - `--no-pull`: Disable automatic Ollama model pulling.
 - `--no-auto-start`: Disable automatic startup of local `ollama serve` when not already running.
 - `--clean-existing`: Re-check saved images in the output folder and delete failing ones before collecting more.

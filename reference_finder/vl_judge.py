@@ -42,6 +42,9 @@ class VLVerdict:
     reason: str
     refused: bool = False
     raw_text: str = ""
+    is_excluded_lookalike: bool = False
+    orientation: str = "upright"
+    depicted_item: str = ""
 
 
 def build_judge_prompt(
@@ -59,6 +62,11 @@ def build_judge_prompt(
         if subject_spec and subject_spec.visual_description
         else f"A clear visual reference of {subject!r}."
     )
+    excl_text = (
+        subject_spec.exclude_lookalikes.strip()
+        if subject_spec and subject_spec.exclude_lookalikes
+        else ""
+    )
     single_mode = (
         require_single_item
         if require_single_item is not None
@@ -70,39 +78,60 @@ def build_judge_prompt(
     )
 
     single_rule = (
-        f"3. single_reference: true ONLY if the image shows ONE single {subject!r} "
+        f"4. single_reference: true ONLY if the image shows ONE single {subject!r} "
         "(reject if 2 or more items/variants are shown side-by-side, in a lineup, or in a collage/grid)."
         if single_mode
-        else "3. single_reference: true ONLY if the image is a single unified photograph/frame "
+        else "4. single_reference: true ONLY if the image is a single unified photograph/frame "
         "(reject multi-panel collages, grids, or split-screen comparisons)."
     )
     bg_rule = (
-        "6. clean_background: true ONLY if the subject is isolated on a plain, solid, white, "
+        "7. clean_background: true ONLY if the subject is isolated on a plain, solid, white, "
         "transparent, or completely uniform backdrop with no distracting objects."
         if strict_no_bg
-        else "6. clean_background: true if the background has minimal interference and does not "
+        else "7. clean_background: true if the background has minimal interference and does not "
         "distract from or obscure the subject (prefer plain, studio, or uncluttered backgrounds)."
     )
-    extra = f"\n7. extra_criteria: {custom_criteria}" if custom_criteria else ""
+    excl_header = f"Exclude lookalikes (MUST REJECT): {excl_text}\n" if excl_text else ""
+    excl_rule = (
+        f"2. is_excluded_lookalike: true if the image shows a closely related subtype, cousin item, "
+        f"or forbidden feature instead of an exact {subject!r} ({excl_text})."
+        if excl_text
+        else f"2. is_excluded_lookalike: true if the image shows a closely related subtype or "
+        f"different product category instead of an exact {subject!r}."
+    )
+    extra = f"\n8. extra_criteria: {custom_criteria}" if custom_criteria else ""
 
     return (
-        f"You are a strict curator building a clean visual reference dataset for: {subject!r}.\n"
-        f"Expected visual appearance: {spec_desc}\n\n"
-        "Inspect the attached image carefully and answer EVERY criterion objectively:\n"
-        f"1. matches_subject: true ONLY if the image clearly depicts {subject!r} and matches the "
-        "expected visual appearance above.\n"
-        "2. has_text: true if ANY visible text, words, letters, brand logos with text, captions, "
+        f"You are a strict curator building a clean visual reference dataset for the EXACT subject: {subject!r}.\n"
+        f"Expected visual appearance: {spec_desc}\n"
+        f"{excl_header}\n"
+        "Inspect the attached image carefully. First identify what is actually depicted and where its "
+        "top/bottom parts lie in the frame, then answer EVERY criterion objectively:\n"
+        f"1. depicted_item & matches_subject: First name the exact object shown in depicted_item. "
+        f"Set matches_subject to true ONLY if it is strictly {subject!r} matching the expected visual "
+        "appearance (not a cousin item or different variant).\n"
+        f"{excl_rule}\n"
+        "3. has_text: true if ANY visible text, words, letters, brand logos with text, captions, "
         "measurements, price tags, watermarks, URLs, or UI overlays appear anywhere in the image "
         "(must be false for a clean reference).\n"
         f"{single_rule}\n"
-        f"4. correct_orientation: true ONLY if {orient_text}\n"
-        "5. is_clear: true if the image is sharp, well-lit, unobstructed, and uncropped.\n"
+        f"5. top_part_location, orientation & correct_orientation: Check carefully where the expected "
+        f"top/tip is in the image ('top', 'bottom', 'left', 'right', or 'unclear') and classify the "
+        f"overall orientation ('upright', 'upside_down', 'sideways', 'tilted', or 'other'). "
+        f"If the base/bottom is near the top edge and the tip/top points downward, orientation MUST be "
+        f"'upside_down' and correct_orientation MUST be false. "
+        f"Set correct_orientation to true ONLY if {orient_text}\n"
+        "6. is_clear: true if the image is sharp, well-lit, unobstructed, and uncropped.\n"
         f"{bg_rule}{extra}\n\n"
         "Respond with ONLY a single JSON object and no other text:\n"
         "{\n"
+        '  "depicted_item": "specific name of the object shown (including any buttons, cords, extra attachments, etc.)",\n'
+        '  "is_excluded_lookalike": true or false,\n'
         '  "matches_subject": true or false,\n'
         '  "has_text": true or false,\n'
         '  "single_reference": true or false,\n'
+        '  "top_part_location": "top" | "bottom" | "left" | "right" | "unclear",\n'
+        '  "orientation": "upright" | "upside_down" | "sideways" | "tilted" | "other",\n'
         '  "correct_orientation": true or false,\n'
         '  "is_clear": true or false,\n'
         '  "clean_background": true or false,\n'
@@ -212,7 +241,7 @@ class LocalVLJudge:
         body = {
             "model": model_name,
             "temperature": 0.0,
-            "max_tokens": 300,
+            "max_tokens": 400,
             "messages": [
                 {
                     "role": "user",
@@ -267,10 +296,27 @@ class LocalVLJudge:
                 raw_text=raw_text,
             )
 
+        depicted_item = str(parsed.get("depicted_item") or "").strip()
+        is_excluded_lookalike = _as_bool(parsed.get("is_excluded_lookalike"), default=False)
         matches_subject = _as_bool(parsed.get("matches_subject"), default=False)
+        if is_excluded_lookalike:
+            matches_subject = False
+
         has_text = _as_bool(parsed.get("has_text"), default=False)
         single_reference = _as_bool(parsed.get("single_reference"), default=True)
+        raw_orientation = str(parsed.get("orientation") or "").strip().lower().replace(" ", "_")
+        top_part_location = str(parsed.get("top_part_location") or "").strip().lower()
         correct_orientation = _as_bool(parsed.get("correct_orientation"), default=True)
+
+        # In default upright mode (no custom --orientation override), enforce consistency
+        # between spatial grounding fields and correct_orientation so upside-down/sideways
+        # images cannot pass via yes-bias.
+        if not orientation_rule:
+            if raw_orientation and raw_orientation != "upright":
+                correct_orientation = False
+            if top_part_location in {"bottom", "left", "right"}:
+                correct_orientation = False
+
         is_clear = _as_bool(parsed.get("is_clear"), default=False)
         clean_background = _as_bool(parsed.get("clean_background"), default=False)
         score = _as_score(parsed.get("score"))
@@ -278,6 +324,7 @@ class LocalVLJudge:
 
         accepted = (
             matches_subject
+            and not is_excluded_lookalike
             and not has_text
             and single_reference
             and correct_orientation
@@ -297,6 +344,9 @@ class LocalVLJudge:
             reason=reason,
             refused=False,
             raw_text=raw_text,
+            is_excluded_lookalike=is_excluded_lookalike,
+            orientation=raw_orientation or ("upright" if correct_orientation else "other"),
+            depicted_item=depicted_item,
         )
 
 

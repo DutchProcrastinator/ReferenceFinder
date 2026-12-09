@@ -224,6 +224,7 @@ class DescriberTests(unittest.TestCase):
                                 "content": json.dumps(
                                     {
                                         "visual_description": "Cylindrical smooth toy with rounded tip and flared base.",
+                                        "exclude_lookalikes": "Reject vibrators with buttons, cords, or rabbit arms.",
                                         "require_single_item": True,
                                         "orientation_rule": "Tip at top edge, base at bottom edge.",
                                         "search_queries": ["dildo white background", "single dildo"],
@@ -240,12 +241,15 @@ class DescriberTests(unittest.TestCase):
             "dildo",
             api_base="http://localhost:11434/v1",
             vl_model="huihui_ai/qwen3-vl-abliterated:8b-instruct",
+            exclude_override="bullet toys",
             client=client,
         )
         self.assertEqual(spec.used_model, llm_utils.DEFAULT_DESC_MODEL)
         self.assertEqual(pull_calls, [{"model": llm_utils.DEFAULT_DESC_MODEL, "stream": True}])
         self.assertTrue(spec.unloaded)
         self.assertIn("rounded tip", spec.visual_description)
+        self.assertIn("vibrators", spec.exclude_lookalikes)
+        self.assertIn("bullet toys", spec.exclude_lookalikes)
         self.assertEqual(spec.orientation_rule, "Tip at top edge, base at bottom edge.")
         self.assertEqual(unload_calls, [{"model": llm_utils.DEFAULT_DESC_MODEL, "keep_alive": 0}])
 
@@ -361,6 +365,34 @@ class VLJudgeTests(unittest.TestCase):
                     "score": 9,
                     "reason": "lying horizontally instead of tip at top",
                 },
+                {
+                    "depicted_item": "rabbit vibrator with buttons",
+                    "is_excluded_lookalike": True,
+                    "matches_subject": True,  # must be overridden to False by Python
+                    "has_text": False,
+                    "single_reference": True,
+                    "top_part_location": "top",
+                    "orientation": "upright",
+                    "correct_orientation": True,
+                    "is_clear": True,
+                    "clean_background": True,
+                    "score": 9,
+                    "reason": "has control buttons and stimulator arm",
+                },
+                {
+                    "depicted_item": "silicone dildo",
+                    "is_excluded_lookalike": False,
+                    "matches_subject": True,
+                    "has_text": False,
+                    "single_reference": True,
+                    "top_part_location": "bottom",
+                    "orientation": "upside_down",
+                    "correct_orientation": True,  # yes-bias; must be overridden to False
+                    "is_clear": True,
+                    "clean_background": True,
+                    "score": 9,
+                    "reason": "tip pointing downward",
+                },
             ]
         )
 
@@ -396,6 +428,7 @@ class VLJudgeTests(unittest.TestCase):
             query="dildo",
             visual_description="Single smooth toy.",
             orientation_rule="Rounded tip at top, base at bottom.",
+            exclude_lookalikes="Reject vibrators with buttons or extra arms.",
         )
         client = httpx.Client(transport=httpx.MockTransport(handler))
         with vl_judge.LocalVLJudge(api_base="http://localhost:11434/v1", client=client) as judge:
@@ -413,6 +446,16 @@ class VLJudgeTests(unittest.TestCase):
             wrong_orient = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="dildo", subject_spec=spec)
             self.assertFalse(wrong_orient.accepted)
             self.assertFalse(wrong_orient.correct_orientation)
+
+            lookalike = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="dildo", subject_spec=spec)
+            self.assertFalse(lookalike.accepted)
+            self.assertTrue(lookalike.is_excluded_lookalike)
+            self.assertFalse(lookalike.matches_subject)
+
+            upside_down = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="dildo", subject_spec=spec)
+            self.assertFalse(upside_down.accepted)
+            self.assertFalse(upside_down.correct_orientation)
+            self.assertEqual(upside_down.orientation, "upside_down")
 
             refused = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="refuse-case", subject_spec=spec)
             self.assertFalse(refused.accepted)
