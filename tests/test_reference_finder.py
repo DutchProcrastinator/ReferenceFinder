@@ -125,6 +125,48 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(captured["safesearch"], "off")
         self.assertEqual(len(results), 1)
 
+    def test_iter_search_images_forwards_kwargs_paginates_and_uses_multiple_backends(self) -> None:
+        calls: list[dict[str, object]] = []
+
+        class FakeDDGSKwargs:
+            def __enter__(self) -> "FakeDDGSKwargs":
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                return None
+
+            def images(self, query: str, **kwargs: object) -> list[dict[str, object]]:
+                calls.append({"query": query, **kwargs})
+                backend = kwargs.get("backend")
+                page = kwargs.get("page")
+                if backend == "duckduckgo" and page == 1:
+                    return [{"image": "https://example.com/ddg_p1.jpg"}]
+                if backend == "duckduckgo" and page == 2:
+                    return [{"image": "https://example.com/ddg_p2.jpg"}]
+                if backend == "bing" and page == 1:
+                    return [
+                        {"image": "https://example.com/ddg_p1.jpg"},  # duplicate across backend
+                        {"image": "https://example.com/bing_p1.jpg"},
+                    ]
+                return []
+
+        with patch("reference_finder.search._import_ddgs", return_value=FakeDDGSKwargs):
+            results = list(search.iter_search_images("coffee mug", safesearch="off"))
+
+        self.assertEqual(
+            [r.url for r in results],
+            [
+                "https://example.com/ddg_p1.jpg",
+                "https://example.com/ddg_p2.jpg",
+                "https://example.com/bing_p1.jpg",
+            ],
+        )
+        # Verify safesearch, max_results, page, and both backends were forwarded despite **kwargs signature.
+        self.assertTrue(any(c.get("backend") == "duckduckgo" and c.get("page") == 2 for c in calls))
+        self.assertTrue(any(c.get("backend") == "bing" and c.get("page") == 1 for c in calls))
+        self.assertTrue(all(c.get("safesearch") == "off" for c in calls))
+        self.assertTrue(all(c.get("max_results") == 100 for c in calls))
+
 
 class DownloaderTests(unittest.TestCase):
     def test_validate_and_prepare_image_filters(self) -> None:

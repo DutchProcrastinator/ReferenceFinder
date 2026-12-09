@@ -1,10 +1,14 @@
-"""Image search providers with pagination across query variations (DuckDuckGo via ddgs)."""
+"""Image search providers with pagination across query variations and backends (via ddgs)."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import inspect
 from typing import Any, Iterator
+
+
+DEFAULT_BACKENDS: tuple[str, ...] = ("duckduckgo", "bing")
 
 
 @dataclass(slots=True)
@@ -21,7 +25,7 @@ class ImageCandidate:
 
 
 class SearchBackendError(RuntimeError):
-    """Raised when the search backend cannot be imported or fails on initial search."""
+    """Raised when the search backend cannot be imported or all search attempts fail."""
 
 
 def _import_ddgs() -> type[Any]:
@@ -40,15 +44,23 @@ def _import_ddgs() -> type[Any]:
             ) from exc
 
 
+def _accepts_kwarg(params: Mapping[str, inspect.Parameter], name: str) -> bool:
+    """Return True if ``params`` accepts ``name`` directly or via ``**kwargs``."""
+    return name in params or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
+
+
 def _call_images_api(
     client: Any,
-    params: Any,
+    params: Mapping[str, inspect.Parameter],
     *,
     current_query: str,
     region: str,
     safesearch: str,
     max_results: int | None,
     page: int | None = None,
+    backend: str | None = None,
 ) -> list[dict[str, Any]]:
     kwargs: dict[str, Any] = {}
     if "query" in params:
@@ -56,14 +68,16 @@ def _call_images_api(
     elif "keywords" in params:
         kwargs["keywords"] = current_query
 
-    if "region" in params:
+    if _accepts_kwarg(params, "region"):
         kwargs["region"] = region
-    if "safesearch" in params:
+    if _accepts_kwarg(params, "safesearch"):
         kwargs["safesearch"] = safesearch
-    if "max_results" in params and max_results is not None:
+    if max_results is not None and _accepts_kwarg(params, "max_results"):
         kwargs["max_results"] = max_results
-    if page is not None and "page" in params:
+    if page is not None and _accepts_kwarg(params, "page"):
         kwargs["page"] = page
+    if backend is not None and _accepts_kwarg(params, "backend"):
+        kwargs["backend"] = backend
 
     if "query" in kwargs or "keywords" in kwargs:
         raw_results = client.images(**kwargs)
@@ -78,18 +92,20 @@ def iter_search_images(
     safesearch: str = "off",
     region: str = "wt-wt",
     extra_queries: list[str] | None = None,
-    page_size: int = 50,
+    backends: tuple[str, ...] | list[str] = DEFAULT_BACKENDS,
+    page_size: int = 100,
     max_pages_per_query: int = 12,
     max_candidates: int | None = None,
 ) -> Iterator[ImageCandidate]:
-    """Stream deduplicated ``ImageCandidate`` results page-by-page across queries.
+    """Stream deduplicated ``ImageCandidate`` results page-by-page across backends and queries.
 
-    Continues paginating until all query variations are exhausted (or ``max_candidates``
-    is reached, if specified).
+    Continues paginating until all backends and query variations are exhausted
+    (or ``max_candidates`` is reached, if specified).
     """
     ddgs_cls = _import_ddgs()
     params = inspect.signature(ddgs_cls.images).parameters
-    supports_page = "page" in params
+    supports_page = _accepts_kwarg(params, "page")
+    supports_backend = _accepts_kwarg(params, "backend")
 
     queries = [query]
     if extra_queries:
@@ -97,14 +113,70 @@ def iter_search_images(
             if q and q not in queries:
                 queries.append(q)
 
+    backend_list: list[str | None] = (
+        [b.strip() for b in backends if b and b.strip()] if supports_backend else [None]
+    )
+    if not backend_list:
+        backend_list = [None]
+
     seen_urls: set[str] = set()
     yielded = 0
     any_query_succeeded = False
+    first_error: Exception | None = None
 
     with ddgs_cls() as client:
-        for q_idx, current_query in enumerate(queries):
-            if supports_page:
-                for page in range(1, max_pages_per_query + 1):
+        for backend in backend_list:
+            for current_query in queries:
+                if supports_page:
+                    for page in range(1, max_pages_per_query + 1):
+                        try:
+                            raw_results = _call_images_api(
+                                client,
+                                params,
+                                current_query=current_query,
+                                region=region,
+                                safesearch=safesearch,
+                                max_results=page_size,
+                                page=page,
+                                backend=backend,
+                            )
+                            any_query_succeeded = True
+                        except Exception as exc:
+                            if first_error is None:
+                                first_error = exc
+                            break
+
+                        if not raw_results:
+                            break
+
+                        new_in_page = 0
+                        for item in raw_results:
+                            url = (item.get("image") or "").strip()
+                            if not url or url in seen_urls:
+                                continue
+                            seen_urls.add(url)
+                            new_in_page += 1
+                            yielded += 1
+                            yield ImageCandidate(
+                                url=url,
+                                title=(item.get("title") or "").strip(),
+                                source=(item.get("url") or item.get("source") or "").strip(),
+                                width=_safe_int(item.get("width")),
+                                height=_safe_int(item.get("height")),
+                                thumbnail=(item.get("thumbnail") or "").strip(),
+                                search_query=current_query,
+                            )
+                            if max_candidates is not None and yielded >= max_candidates:
+                                return
+
+                        if new_in_page == 0:
+                            break
+                else:
+                    legacy_limit = 500
+                    if max_candidates is not None:
+                        legacy_limit = min(legacy_limit, max_candidates - yielded)
+                        if legacy_limit <= 0:
+                            return
                     try:
                         raw_results = _call_images_api(
                             client,
@@ -112,27 +184,20 @@ def iter_search_images(
                             current_query=current_query,
                             region=region,
                             safesearch=safesearch,
-                            max_results=page_size,
-                            page=page,
+                            max_results=legacy_limit,
+                            backend=backend,
                         )
                         any_query_succeeded = True
                     except Exception as exc:
-                        if not any_query_succeeded and q_idx == 0 and page == 1:
-                            raise SearchBackendError(
-                                f"Image search failed for query {current_query!r}: {exc}"
-                            ) from exc
-                        break
+                        if first_error is None:
+                            first_error = exc
+                        continue
 
-                    if not raw_results:
-                        break
-
-                    new_in_page = 0
                     for item in raw_results:
                         url = (item.get("image") or "").strip()
                         if not url or url in seen_urls:
                             continue
                         seen_urls.add(url)
-                        new_in_page += 1
                         yielded += 1
                         yield ImageCandidate(
                             url=url,
@@ -146,48 +211,10 @@ def iter_search_images(
                         if max_candidates is not None and yielded >= max_candidates:
                             return
 
-                    if new_in_page == 0:
-                        break
-            else:
-                legacy_limit = 500
-                if max_candidates is not None:
-                    legacy_limit = min(legacy_limit, max_candidates - yielded)
-                    if legacy_limit <= 0:
-                        return
-                try:
-                    raw_results = _call_images_api(
-                        client,
-                        params,
-                        current_query=current_query,
-                        region=region,
-                        safesearch=safesearch,
-                        max_results=legacy_limit,
-                    )
-                    any_query_succeeded = True
-                except Exception as exc:
-                    if not any_query_succeeded and q_idx == 0:
-                        raise SearchBackendError(
-                            f"Image search failed for query {current_query!r}: {exc}"
-                        ) from exc
-                    continue
-
-                for item in raw_results:
-                    url = (item.get("image") or "").strip()
-                    if not url or url in seen_urls:
-                        continue
-                    seen_urls.add(url)
-                    yielded += 1
-                    yield ImageCandidate(
-                        url=url,
-                        title=(item.get("title") or "").strip(),
-                        source=(item.get("url") or item.get("source") or "").strip(),
-                        width=_safe_int(item.get("width")),
-                        height=_safe_int(item.get("height")),
-                        thumbnail=(item.get("thumbnail") or "").strip(),
-                        search_query=current_query,
-                    )
-                    if max_candidates is not None and yielded >= max_candidates:
-                        return
+    if not any_query_succeeded and first_error is not None:
+        raise SearchBackendError(
+            f"Image search failed for query {query!r}: {first_error}"
+        ) from first_error
 
 
 def search_images(
