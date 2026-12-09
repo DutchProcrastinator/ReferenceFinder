@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 
-from .describer import DEFAULT_ORIENTATION_RULE, SubjectSpec
+from .describer import DEFAULT_ORIENTATION_RULE, DEFAULT_SCENE_ORIENTATION_RULE, SubjectSpec
 from .llm_utils import (
     DEFAULT_VL_MODEL,
     LLMConnectionError,
@@ -79,9 +79,13 @@ def build_judge_prompt(
         if allow_people is not None
         else (subject_spec.allow_people if subject_spec else False)
     )
+    is_scene = allow_people_mode or (
+        subject_spec is not None and subject_spec.subject_type == "person_or_scene"
+    )
+    default_orient = DEFAULT_SCENE_ORIENTATION_RULE if is_scene else DEFAULT_ORIENTATION_RULE
     orient_text = (
         orientation_rule
-        or (subject_spec.orientation_rule if subject_spec else DEFAULT_ORIENTATION_RULE)
+        or (subject_spec.orientation_rule if subject_spec else default_orient)
     )
 
     single_rule = (
@@ -89,11 +93,18 @@ def build_judge_prompt(
         if single_mode
         else "4. single: true ONLY if single unified photo (false for multi-panel collages/grids)."
     )
-    bg_rule = (
-        "7. clean_bg: true ONLY if isolated on plain/white/transparent/uniform backdrop with zero clutter."
-        if strict_no_bg
-        else "7. clean_bg: true if background is uncluttered and does not distract from the subject."
-    )
+    if strict_no_bg:
+        bg_rule = (
+            "7. clean_bg: true ONLY if isolated on plain/white/transparent/uniform backdrop with zero clutter."
+        )
+    elif is_scene:
+        bg_rule = (
+            "7. clean_bg: true if framing is clean with no distracting overlays, messy borders, or chaotic clutter."
+        )
+    else:
+        bg_rule = (
+            "7. clean_bg: true if background is uncluttered and does not distract from the subject."
+        )
     people_rule = (
         ""
         if allow_people_mode
@@ -101,6 +112,20 @@ def build_judge_prompt(
         "appears anywhere in the image (holding, touching, using, or near the object; must be false)."
     )
     people_json = "" if allow_people_mode else ',"people":false'
+    if is_scene:
+        orient_rule_line = (
+            f"5. orient & upright: Classify camera orientation ('upright'|'upside_down'|'sideways'|'tilted'|'other'). "
+            f"upright=true ONLY if {orient_text}"
+        )
+        orient_json = '"orient":"upright","upright":true'
+    else:
+        orient_rule_line = (
+            f"5. top_at, orient & upright: Locate expected top/tip ('top'|'bottom'|'left'|'right'|'unclear') "
+            f"and classify orient ('upright'|'upside_down'|'sideways'|'tilted'|'other'). "
+            f"If base/bottom is at top and tip points down, orient='upside_down' and upright=false. "
+            f"upright=true ONLY if {orient_text}"
+        )
+        orient_json = '"top_at":"top","orient":"upright","upright":true'
     excl_header = f"Exclude lookalikes (MUST REJECT): {excl_text}\n" if excl_text else ""
     excl_rule = (
         f"2. lookalike: true if image depicts an excluded variant/cousin item or forbidden feature ({excl_text})."
@@ -113,20 +138,17 @@ def build_judge_prompt(
         f"Strict reference curator for EXACT subject: {subject!r}.\n"
         f"Appearance: {spec_desc}\n"
         f"{excl_header}\n"
-        "Inspect the image carefully. Identify the object and its top/bottom edges first, then judge:\n"
-        f"1. item & match: Name the exact object in 2-5 words. match=true ONLY if strictly {subject!r}.\n"
+        "Inspect the image carefully. Identify what is shown and its orientation first, then judge:\n"
+        f"1. item & match: Name what is shown in 2-5 words. match=true ONLY if strictly {subject!r}.\n"
         f"{excl_rule}\n"
         "3. text: true if ANY text, letters, logos with text, captions, measurements, watermarks, URLs, or UI appear.\n"
         f"{single_rule}\n"
-        f"5. top_at, orient & upright: Locate expected top/tip ('top'|'bottom'|'left'|'right'|'unclear') "
-        f"and classify orient ('upright'|'upside_down'|'sideways'|'tilted'|'other'). "
-        f"If base/bottom is at top and tip points down, orient='upside_down' and upright=false. "
-        f"upright=true ONLY if {orient_text}\n"
+        f"{orient_rule_line}\n"
         "6. clear: true if sharp, well-lit, unobstructed, and uncropped.\n"
         f"{bg_rule}{people_rule}{extra}\n\n"
         "Return ONLY compact single-line JSON (no markdown, 2-6 word item and reason):\n"
         f'{{"item":"2-5 words","lookalike":false,"match":true,"text":false,"single":true{people_json},'
-        '"top_at":"top","orient":"upright","upright":true,"clear":true,"clean_bg":true,'
+        f'{orient_json},"clear":true,"clean_bg":true,'
         '"score":8,"reason":"3-6 words"}'
     )
 
@@ -338,13 +360,16 @@ class LocalVLJudge:
             default=True,
         )
 
+        is_scene = allow_people_mode or (
+            subject_spec is not None and subject_spec.subject_type == "person_or_scene"
+        )
         # In default upright mode (no custom --orientation override), enforce consistency
         # between spatial grounding fields and correct_orientation so upside-down/sideways
         # images cannot pass via yes-bias.
         if not orientation_rule:
             if raw_orientation and raw_orientation != "upright":
                 correct_orientation = False
-            if top_part_location in {"bottom", "left", "right"}:
+            if not is_scene and top_part_location in {"bottom", "left", "right"}:
                 correct_orientation = False
 
         is_clear = _as_bool(

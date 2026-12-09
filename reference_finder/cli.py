@@ -94,6 +94,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Allow people, hands, or body parts in frame (by default rejected for object-only queries).",
     )
     parser.add_argument(
+        "--scene",
+        action="store_true",
+        help=(
+            "Force person/scene mode (allows people and multiple subjects, uses natural photo "
+            "queries instead of white-background product queries)."
+        ),
+    )
+    parser.add_argument(
         "--orientation",
         default=None,
         help="Override expected orientation rule (default: upright with top/tip at top, base at bottom).",
@@ -272,8 +280,8 @@ def _clean_existing_folder(
             subject=args.query,
             subject_spec=subject_spec,
             strict_no_bg=args.no_bg,
-            require_single_item=False if args.allow_multiple else None,
-            allow_people=True if args.allow_people else None,
+            require_single_item=False if (args.allow_multiple or args.scene) else None,
+            allow_people=True if (args.allow_people or args.scene) else None,
             orientation_rule=args.orientation,
             min_score=args.min_score,
             custom_criteria=args.criteria,
@@ -320,16 +328,18 @@ def run_pipeline(args: argparse.Namespace) -> int:
     else:
         print("VLM filtering disabled (--no-vl): saving valid non-duplicate images.")
 
-    require_single_override = False if args.allow_multiple else None
-    allow_people_override = True if args.allow_people else None
+    allow_multiple_flag = args.allow_multiple or args.scene
+    allow_people_flag = args.allow_people or args.scene
+    require_single_override = False if allow_multiple_flag else None
+    allow_people_override = True if allow_people_flag else None
     if args.no_vl or args.no_describe:
         subject_spec = fallback_subject_spec(
             args.query,
             orientation_override=args.orientation,
             description_override=args.description,
             exclude_override=args.exclude,
-            require_single_item=not args.allow_multiple,
-            allow_people=args.allow_people,
+            require_single_item=not allow_multiple_flag,
+            allow_people=allow_people_flag,
         )
     else:
         try:
@@ -362,6 +372,12 @@ def run_pipeline(args: argparse.Namespace) -> int:
             print(f"Subject description from {subject_spec.used_model}{unload_note}:")
         else:
             print("Subject specification:")
+        mode_label = (
+            "person/scene (people allowed)"
+            if subject_spec.allow_people
+            else "object (no people/hands)"
+        )
+        print(f"  Mode:        {mode_label}")
         print(f"  Description: {subject_spec.visual_description}")
         print(f"  Orientation: {subject_spec.orientation_rule}")
         if subject_spec.exclude_lookalikes:
@@ -539,8 +555,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
                             subject=args.query,
                             subject_spec=subject_spec,
                             strict_no_bg=args.no_bg,
-                            require_single_item=False if args.allow_multiple else None,
-                            allow_people=True if args.allow_people else None,
+                            require_single_item=False if allow_multiple_flag else None,
+                            allow_people=True if allow_people_flag else None,
                             orientation_rule=args.orientation,
                             min_score=args.min_score,
                             custom_criteria=args.criteria,

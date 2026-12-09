@@ -368,6 +368,22 @@ class DescriberTests(unittest.TestCase):
         self.assertEqual(tried_models, ["qwen3:1.7b", "huihui_ai/qwen3-vl-abliterated:8b-instruct"])
         self.assertEqual(spec.used_model, "huihui_ai/qwen3-vl-abliterated:8b-instruct")
 
+    def test_scene_mode_spec_and_judge_prompt_allow_people_without_product_queries(self) -> None:
+        fallback = describer.fallback_subject_spec("bukkake", allow_people=True, require_single_item=False)
+        self.assertEqual(fallback.subject_type, "person_or_scene")
+        self.assertTrue(fallback.allow_people)
+        self.assertFalse(any("white background" in q for q in fallback.search_queries))
+        self.assertFalse(any("isolated" in q for q in fallback.search_queries))
+
+        scene_prompt = vl_judge.build_judge_prompt("bukkake", subject_spec=fallback)
+        self.assertNotIn('"people":false', scene_prompt)
+        self.assertNotIn('"top_at"', scene_prompt)
+
+        obj_fallback = describer.fallback_subject_spec("dildo")
+        obj_prompt = vl_judge.build_judge_prompt("dildo", subject_spec=obj_fallback)
+        self.assertIn('"people":false', obj_prompt)
+        self.assertIn('"top_at"', obj_prompt)
+
 
 class VLJudgeTests(unittest.TestCase):
     def test_extract_json_handles_think_tags_and_fences(self) -> None:

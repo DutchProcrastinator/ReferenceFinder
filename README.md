@@ -44,8 +44,8 @@ python3 ref_finder.py "dildo" -n 20 --no-bg \
 # Re-verify existing images in ./dildo/ (deletes failing files) and top back up to 20
 python3 ref_finder.py "dildo" -n 20 --no-bg --clean-existing
 
-# Multi-person/scene query
-python3 ref_finder.py "bukkake" -n 20 --allow-multiple
+# Multi-person/scene query (auto-detects person/scene mode, or force with --scene)
+python3 ref_finder.py "bukkake" -n 20 --scene
 ```
 
 ### 4. Run Offline Tests
@@ -58,6 +58,7 @@ python3 -m unittest discover -s tests -v
 - `--no-bg`: Require plain/white/transparent/uniform backgrounds with zero clutter.
 - `--allow-multiple`: Allow multiple subjects in one frame (still rejects multi-panel collages).
 - `--allow-people`: Allow people, hands, or body parts in frame (automatically rejected by default for object-only queries).
+- `--scene`: Force `person_or_scene` mode (allows people and multiple subjects, uses natural photo queries instead of white-background product queries; also auto-detected for human/action queries).
 - `--orientation`: Override expected upright orientation rule (default: top/tip at top, base/bottom at bottom).
 - `--desc-model` / `--no-describe` / `--description`: Use a separate describer model (auto-unloaded after describing), disable the upfront description step, or supply a manual description (by default, the active VL model generates it).
 - `--exclude`: Add extra lookalikes or unwanted variants to reject (supplements the describer's automatic lookalike exclusions, e.g. `--exclude "vibrators, buttons, cords"`).

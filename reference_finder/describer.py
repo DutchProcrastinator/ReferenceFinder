@@ -25,6 +25,10 @@ DEFAULT_ORIENTATION_RULE = (
     "the base/bottom at the bottom (not sideways/horizontal, heavily tilted, or upside down)."
 )
 
+DEFAULT_SCENE_ORIENTATION_RULE = (
+    "The photograph must be right-side up (camera upright, not rotated sideways or upside down)."
+)
+
 
 @dataclass(slots=True)
 class SubjectSpec:
@@ -34,6 +38,7 @@ class SubjectSpec:
     visual_description: str
     orientation_rule: str = DEFAULT_ORIENTATION_RULE
     exclude_lookalikes: str = ""
+    subject_type: str = "object"
     require_single_item: bool = True
     allow_people: bool = False
     search_queries: list[str] = field(default_factory=list)
@@ -42,21 +47,32 @@ class SubjectSpec:
     used_fallback: bool = False
 
 
-def build_describer_prompt(query: str) -> str:
+def build_describer_prompt(query: str, *, force_scene: bool = False) -> str:
     """Create the prompt asking a local LLM what ``query`` looks like visually."""
+    mode_hint = (
+        "NOTE: The user explicitly marked this as a person/scene query — set subject_type to "
+        "'person_or_scene' and allow_people to true.\n"
+        if force_scene
+        else ""
+    )
     return (
-        f"You are preparing a strict visual verification specification for an artist/reference image search "
+        f"You are preparing an objective visual verification specification for an image search "
         f"for the exact subject: {query!r}.\n"
-        "Describe purely objectively what this exact subject looks like in a clean reference photograph, "
-        "and clearly distinguish it from closely related or commonly confused items.\n"
+        f"{mode_hint}"
+        "First classify subject_type honestly:\n"
+        "- 'object': an inanimate physical object, tool, or product (e.g. mug, sword, dildo) "
+        "that should be shown alone with NO people, hands, or body parts.\n"
+        "- 'person_or_scene': a human, portrait, body part, or human/adult action or scene "
+        "(e.g. portrait, cumshot, bukkake, facial cumshot, dancer) where people ARE expected.\n\n"
         "Respond with ONLY a single JSON object:\n"
         "{\n"
-        '  "visual_description": "2-3 concise sentences describing its exact physical shape, parts, texture, and defining visual traits so a vision model can verify it accurately",\n'
-        '  "exclude_lookalikes": "1 concise sentence listing closely related or commonly confused items/variants and their telltale visual clues that MUST be rejected (e.g., extra attachments, buttons, controls, screens, cords, or different subtype shapes)",\n'
-        '  "require_single_item": true if this is normally a single object/item (false only if it inherently requires multiple people/things),\n'
-        '  "allow_people": false if this is an inanimate object/product/animal/place that should be photographed alone with NO people, hands, fingers, or body parts holding or using it (true ONLY if the subject inherently involves a person, human body part, or human action),\n'
-        '  "orientation_rule": "Exact upright placement rule naming which part must be near the TOP edge of the photo and which part must be near the BOTTOM edge (not sideways/horizontal, heavily tilted, or upside down)",\n'
-        '  "search_queries": ["3 to 5 clean image search queries that find pure examples of this exact subject without text/collages (do NOT mention excluded traits or negatives in the queries), e.g. \'<subject> isolated\', \'<subject> white background\', \'<subject> studio photo\'"]\n'
+        '  "subject_type": "object" or "person_or_scene",\n'
+        '  "visual_description": "2-3 objective sentences describing what the exact subject looks like visually in a clear real photograph",\n'
+        '  "exclude_lookalikes": "1 concise sentence listing closely related or commonly confused items/scenes and their telltale visual clues to REJECT (e.g., for plain manual objects reject motorized/buttoned/corded variants; for real human scenes reject cartoons/illustrations, unrelated spa/cosmetic photos, or off-topic scenes)",\n'
+        '  "require_single_item": true for a single object or solo portrait, false if multiple people/participants are normal,\n'
+        '  "allow_people": false for \'object\', true for \'person_or_scene\',\n'
+        '  "orientation_rule": "For \'object\': which part must be near TOP edge vs BOTTOM edge (upright, not sideways/upside down). For \'person_or_scene\': the photograph must be right-side up (not rotated sideways or upside down).",\n'
+        '  "search_queries": ["3 to 5 clean search query variations for this exact subject. For \'object\' use studio/product terms (e.g. \'<subject> isolated\', \'<subject> white background\', \'<subject> studio photo\'). For \'person_or_scene\' use natural photographic terms (NEVER add \'white background\', \'isolated\', or \'product shot\')"]\n'
         "}"
     )
 
@@ -67,26 +83,38 @@ def fallback_subject_spec(
     orientation_override: str | None = None,
     description_override: str | None = None,
     exclude_override: str | None = None,
+    subject_type: str | None = None,
     require_single_item: bool = True,
     allow_people: bool = False,
 ) -> SubjectSpec:
     """Build a deterministic fallback specification when no describer model is used."""
+    resolved_type = subject_type or ("person_or_scene" if allow_people else "object")
+    is_scene = resolved_type == "person_or_scene" or allow_people
     desc = description_override or (
-        f"A clear, unobstructed visual reference photograph depicting {query!r} as the sole main subject."
+        f"A clear, unobstructed real photograph depicting {query!r}."
+        if is_scene
+        else f"A clear, unobstructed visual reference photograph depicting {query!r} as the sole main subject."
     )
-    return SubjectSpec(
-        query=query,
-        visual_description=desc,
-        orientation_rule=orientation_override or DEFAULT_ORIENTATION_RULE,
-        exclude_lookalikes=(exclude_override or "").strip(),
-        require_single_item=require_single_item,
-        allow_people=allow_people,
-        search_queries=[
+    default_orient = DEFAULT_SCENE_ORIENTATION_RULE if is_scene else DEFAULT_ORIENTATION_RULE
+    default_queries = (
+        [f"{query} photo", f"{query} real", f"{query} closeup", f"{query} hd"]
+        if is_scene
+        else [
             f"{query} isolated",
             f"{query} white background",
             f"single {query}",
             f"{query} studio photo",
-        ],
+        ]
+    )
+    return SubjectSpec(
+        query=query,
+        visual_description=desc,
+        orientation_rule=orientation_override or default_orient,
+        exclude_lookalikes=(exclude_override or "").strip(),
+        subject_type="person_or_scene" if is_scene else "object",
+        require_single_item=require_single_item,
+        allow_people=is_scene,
+        search_queries=default_queries,
     )
 
 
@@ -169,7 +197,15 @@ def generate_subject_spec(
                         "temperature": 0.2,
                         "max_tokens": 800,
                         "reasoning_effort": "none",
-                        "messages": [{"role": "user", "content": build_describer_prompt(query)}],
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": build_describer_prompt(
+                                    query,
+                                    force_scene=bool(allow_people_override),
+                                ),
+                            }
+                        ],
                     },
                     timeout=timeout,
                 )
@@ -204,7 +240,22 @@ def generate_subject_spec(
                 spec.used_fallback = True
                 return spec
 
+            raw_type = str(parsed.get("subject_type") or "").strip().lower()
+            is_scene = (
+                bool(allow_people_override)
+                or "person" in raw_type
+                or "scene" in raw_type
+                or bool(parsed.get("allow_people", False))
+            )
+            subject_type = "person_or_scene" if is_scene else "object"
+            allow_people_flag = (
+                allow_people_override if allow_people_override is not None else is_scene
+            )
+
             visual_desc = str(parsed.get("visual_description") or "").strip()
+            default_orient = (
+                DEFAULT_SCENE_ORIENTATION_RULE if is_scene else DEFAULT_ORIENTATION_RULE
+            )
             orientation = orientation_override or str(parsed.get("orientation_rule") or "").strip()
             generated_excl = str(parsed.get("exclude_lookalikes") or "").strip()
             if exclude_override and generated_excl:
@@ -220,20 +271,16 @@ def generate_subject_spec(
             single_flag = (
                 require_single_override
                 if require_single_override is not None
-                else bool(parsed.get("require_single_item", True))
-            )
-            allow_people_flag = (
-                allow_people_override
-                if allow_people_override is not None
-                else bool(parsed.get("allow_people", False))
+                else bool(parsed.get("require_single_item", not is_scene))
             )
 
-            fallback = fallback_subject_spec(query)
+            fallback = fallback_subject_spec(query, allow_people=allow_people_flag)
             return SubjectSpec(
                 query=query,
                 visual_description=visual_desc or fallback.visual_description,
-                orientation_rule=orientation or DEFAULT_ORIENTATION_RULE,
+                orientation_rule=orientation or default_orient,
                 exclude_lookalikes=exclusions,
+                subject_type=subject_type,
                 require_single_item=single_flag,
                 allow_people=allow_people_flag,
                 search_queries=extra_queries or fallback.search_queries,
