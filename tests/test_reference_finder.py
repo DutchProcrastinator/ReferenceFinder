@@ -681,6 +681,27 @@ class VLJudgeTests(unittest.TestCase):
             self.assertEqual(resolved, llm_utils.DEFAULT_VL_MODEL)
         self.assertEqual(pull_calls, [{"model": llm_utils.DEFAULT_VL_MODEL, "stream": True}])
 
+    def test_judge_unload_sends_keep_alive_zero(self) -> None:
+        unload_calls: list[dict[str, object]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/generate":
+                unload_calls.append(json.loads(request.content.decode("utf-8")))
+                return httpx.Response(200, json={"done": True})
+            return httpx.Response(404)
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        with vl_judge.LocalVLJudge(
+            api_base="http://localhost:11434/v1",
+            model=llm_utils.DEFAULT_VL_MODEL,
+            client=client,
+        ) as judge:
+            self.assertTrue(judge.unload())
+        self.assertEqual(
+            unload_calls,
+            [{"model": llm_utils.DEFAULT_VL_MODEL, "keep_alive": 0}],
+        )
+
 
 class CLITests(unittest.TestCase):
     def test_slugify_folder_name_replaces_spaces_with_underscores(self) -> None:
@@ -792,6 +813,7 @@ class CLITests(unittest.TestCase):
                     return_value=httpx.Client(transport=httpx.MockTransport(dl_handler)),
                 ),
                 patch("reference_finder.cli.LocalVLJudge.resolve_model", return_value="qwen3-vl-abliterated"),
+                patch("reference_finder.cli.LocalVLJudge.unload", return_value=True) as unload_mock,
                 patch("reference_finder.cli.generate_subject_spec", return_value=spec),
                 patch("reference_finder.cli.LocalVLJudge.evaluate", side_effect=fake_evaluate),
             ):
@@ -801,6 +823,8 @@ class CLITests(unittest.TestCase):
 
             output = buf.getvalue()
             self.assertEqual(rc, 0)
+            unload_mock.assert_called_once()
+            self.assertIn("Unloaded qwen3-vl-abliterated from Ollama VRAM.", output)
             self.assertFalse(old_bad.exists())
             saved_pngs = sorted(p.name for p in target.glob("*.png"))
             self.assertEqual(len(saved_pngs), 2)
@@ -825,6 +849,7 @@ class CLITests(unittest.TestCase):
                     return_value=httpx.Client(transport=httpx.MockTransport(dl_handler)),
                 ),
                 patch("reference_finder.cli.LocalVLJudge.resolve_model", return_value="qwen3-vl-abliterated"),
+                patch("reference_finder.cli.LocalVLJudge.unload", return_value=True) as unload_keep_mock,
                 patch("reference_finder.cli.generate_subject_spec", return_value=spec),
                 patch("reference_finder.cli.LocalVLJudge.evaluate", side_effect=fake_evaluate),
             ):
@@ -839,12 +864,14 @@ class CLITests(unittest.TestCase):
                         "dildo_v",
                         "--workers",
                         "2",
+                        "--keep-loaded",
                         "--clean-existing",
                         "--verbose",
                     ]
                 )
             output_v = buf_v.getvalue()
             self.assertEqual(rc_v, 0)
+            unload_keep_mock.assert_not_called()
             self.assertIn("1 skipped, 1 rejected", output_v)
             self.assertIn("CLEAN", output_v)
             self.assertIn("SKIP", output_v)

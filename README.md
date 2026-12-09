@@ -69,6 +69,7 @@ python3 -m unittest discover -s tests -v
 - `--exclude`: Add extra lookalikes or unwanted variants to reject (supplements the describer's automatic lookalike exclusions, e.g. `--exclude "vibrators, buttons, cords"`).
 - `--no-pull`: Disable automatic Ollama model pulling.
 - `--no-auto-start`: Disable automatic startup of local `ollama serve` when not already running.
+- `--keep-loaded`: Keep the local VL model loaded in Ollama VRAM after exit (by default, ReferenceFinder immediately unloads it with `keep_alive: 0` so VRAM is freed).
 - `--clean-existing`: Re-check saved images in the output folder and delete failing ones before collecting more.
 - `--min-score` / `--min-size`: Minimum VLM score `1–10` (default: `7`) and minimum short-side pixels (default: `400`).
 - `--safesearch`: `off` (default), `moderate`, or `on`.

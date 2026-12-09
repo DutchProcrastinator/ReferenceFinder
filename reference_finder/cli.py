@@ -200,6 +200,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not automatically start 'ollama serve' if local Ollama is not running.",
     )
     parser.add_argument(
+        "--keep-loaded",
+        action="store_true",
+        help="Keep the local VL model loaded in Ollama VRAM after exit (default: unload immediately).",
+    )
+    parser.add_argument(
         "--clean-existing",
         action="store_true",
         help="Re-check already saved images in the output folder and delete any that fail.",
@@ -350,6 +355,18 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
     judge: LocalVLJudge | None = None
     active_model: str | None = None
+    judge_cleaned = False
+
+    def _cleanup_judge() -> None:
+        nonlocal judge_cleaned
+        if judge is None or judge_cleaned:
+            return
+        judge_cleaned = True
+        if not args.keep_loaded and active_model:
+            if judge.unload():
+                print(f"Unloaded {active_model} from Ollama VRAM.")
+        judge.close()
+
     auto_pull = not args.no_pull
     auto_start = not args.no_auto_start
     if not args.no_vl:
@@ -364,7 +381,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
             active_model = judge.resolve_model()
         except VLMConnectionError as exc:
             print(f"Error: {exc}", file=sys.stderr)
-            judge.close()
+            _cleanup_judge()
             return 1
         print(f"Using local VLM: {active_model} ({args.api_base})")
     else:
@@ -401,9 +418,12 @@ def run_pipeline(args: argparse.Namespace) -> int:
             )
         except LLMConnectionError as exc:
             print(f"Error: {exc}", file=sys.stderr)
-            if judge is not None:
-                judge.close()
+            _cleanup_judge()
             return 1
+        except KeyboardInterrupt:
+            print("\nInterrupted.", file=sys.stderr)
+            _cleanup_judge()
+            return 130
         if subject_spec.used_fallback:
             print(
                 f"Warning: {subject_spec.used_model or 'describer'} returned unparseable output; "
@@ -432,8 +452,12 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 print(f"Removed {removed} non-conforming existing image(s) from {target_dir}/.")
         except VLMConnectionError as exc:
             print(f"Error communicating with VLM while cleaning existing files: {exc}", file=sys.stderr)
-            judge.close()
+            _cleanup_judge()
             return 1
+        except KeyboardInterrupt:
+            print("\nInterrupted while cleaning existing files.", file=sys.stderr)
+            _cleanup_judge()
+            return 130
 
     seen_sha256, seen_dhashes = load_existing_hashes(target_dir)
     existing_count = len(seen_sha256)
@@ -442,8 +466,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
             f"Folder {target_dir} already contains {existing_count} images "
             f"(target: {args.count}). Nothing to do."
         )
-        if judge is not None:
-            judge.close()
+        _cleanup_judge()
         return 0
 
     needed = args.count - existing_count
@@ -696,8 +719,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     finally:
-        if judge is not None:
-            judge.close()
+        _cleanup_judge()
 
     if args.save_report:
         (target_dir / "_report.json").write_text(

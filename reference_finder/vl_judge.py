@@ -20,6 +20,7 @@ from .llm_utils import (
     list_ollama_tags,
     list_server_models,
     pick_vision_model,
+    unload_ollama_model,
 )
 
 
@@ -227,6 +228,12 @@ class LocalVLJudge:
     def close(self) -> None:
         if self._owns_client:
             self._client.close()
+
+    def unload(self) -> bool:
+        """Request Ollama to immediately unload the active VL model from VRAM."""
+        if not self.model:
+            return False
+        return unload_ollama_model(self._client, self.api_base, self.model)
 
     def __enter__(self) -> "LocalVLJudge":
         return self
