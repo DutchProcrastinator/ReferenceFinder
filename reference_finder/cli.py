@@ -1,0 +1,482 @@
+"""CLI entry point for ReferenceFinder."""
+
+from __future__ import annotations
+
+import argparse
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from typing import Sequence
+
+import httpx
+from PIL import Image
+
+from .describer import SubjectSpec, fallback_subject_spec, generate_subject_spec
+from .downloader import (
+    DEFAULT_HEADERS,
+    download_candidate,
+    encode_preview,
+    load_existing_hashes,
+    next_image_index,
+)
+from .llm_utils import DEFAULT_DESC_MODEL, DEFAULT_VL_MODEL, LLMConnectionError
+from .search import SearchBackendError, iter_search_images
+from .vl_judge import LocalVLJudge, VLMConnectionError, VLVerdict
+
+
+def slugify_folder_name(query: str) -> str:
+    """Convert a search query into a safe folder name."""
+    cleaned = re.sub(r"[^\w\s-]", "", query.strip(), flags=re.UNICODE)
+    cleaned = re.sub(r"[-\s]+", "_", cleaned).strip("_")
+    return cleaned.lower() or "references"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ref-finder",
+        description=(
+            "Scrape image search results and filter clean reference images "
+            "using a local Vision-Language Model."
+        ),
+    )
+    parser.add_argument("query", help="Subject to search for (e.g. 'dildo' or 'bukkake').")
+    parser.add_argument(
+        "-n",
+        "--count",
+        type=int,
+        default=20,
+        help="Target number of approved reference images to save (default: 20).",
+    )
+    parser.add_argument(
+        "-o",
+        "--out-dir",
+        type=Path,
+        default=Path("."),
+        help="Parent directory where the subject folder is created (default: current directory).",
+    )
+    parser.add_argument(
+        "--folder",
+        default=None,
+        help="Override output subfolder name (default: sanitized query).",
+    )
+    parser.add_argument(
+        "--search-query",
+        default=None,
+        help="Override the primary search engine query while judging/naming with the main query.",
+    )
+    parser.add_argument(
+        "--no-bg",
+        action="store_true",
+        help="Require plain/white/transparent/uniform backgrounds with zero clutter.",
+    )
+    parser.add_argument(
+        "--allow-multiple",
+        action="store_true",
+        help="Allow multiple instances in one frame (still rejects multi-panel collages).",
+    )
+    parser.add_argument(
+        "--orientation",
+        default=None,
+        help="Override expected orientation rule (default: upright with top/tip at top, base at bottom).",
+    )
+    parser.add_argument(
+        "--description",
+        default=None,
+        help="Manual visual description of the subject (skips small describer model call).",
+    )
+    parser.add_argument(
+        "--criteria",
+        default=None,
+        help="Extra visual requirement appended to the VLM evaluation prompt.",
+    )
+    parser.add_argument(
+        "--min-score",
+        type=int,
+        default=7,
+        help="Minimum VLM quality score (1-10) required to keep an image (default: 7).",
+    )
+    parser.add_argument(
+        "--min-size",
+        type=int,
+        default=400,
+        help="Minimum width/height in pixels for candidate images (default: 400).",
+    )
+    parser.add_argument(
+        "--max-candidates",
+        type=int,
+        default=None,
+        help="Optional cap on search candidates inspected (default: unlimited until target or exhausted).",
+    )
+    parser.add_argument(
+        "--safesearch",
+        choices=("off", "moderate", "on"),
+        default="off",
+        help="Search SafeSearch setting (default: off).",
+    )
+    parser.add_argument(
+        "--region",
+        default="wt-wt",
+        help="DuckDuckGo search region code (default: wt-wt).",
+    )
+    parser.add_argument(
+        "--api-base",
+        default=os.environ.get("REFFINDER_API_BASE", "http://localhost:11434/v1"),
+        help="OpenAI-compatible local VLM endpoint (default: http://localhost:11434/v1).",
+    )
+    parser.add_argument(
+        "--api-key",
+        default=os.environ.get("REFFINDER_API_KEY", "local"),
+        help="API key for the VLM endpoint if required (default: 'local').",
+    )
+    parser.add_argument(
+        "--model",
+        default=os.environ.get("REFFINDER_MODEL"),
+        help=(
+            f"Local VLM model ID (default: installed vision model, or auto-pull "
+            f"{DEFAULT_VL_MODEL} on Ollama)."
+        ),
+    )
+    parser.add_argument(
+        "--desc-model",
+        default=os.environ.get("REFFINDER_DESC_MODEL"),
+        help=(
+            f"Small local model ID used once to describe the subject and then unloaded "
+            f"(default: installed small model, or auto-pull {DEFAULT_DESC_MODEL} on Ollama)."
+        ),
+    )
+    parser.add_argument(
+        "--desc-api-base",
+        default=None,
+        help="Optional separate endpoint for --desc-model (defaults to --api-base).",
+    )
+    parser.add_argument(
+        "--no-describe",
+        action="store_true",
+        help="Disable the small upfront describer model step and go straight to the VL check.",
+    )
+    parser.add_argument(
+        "--no-pull",
+        action="store_true",
+        help="Do not automatically pull missing models from Ollama.",
+    )
+    parser.add_argument(
+        "--clean-existing",
+        action="store_true",
+        help="Re-check already saved images in the output folder and delete any that fail.",
+    )
+    parser.add_argument(
+        "--no-vl",
+        action="store_true",
+        help="Skip VLM filtering and save valid deduplicated images directly.",
+    )
+    parser.add_argument(
+        "--save-report",
+        action="store_true",
+        help="Write a _report.json log inside the output folder with accepted/rejected URLs.",
+    )
+    return parser
+
+
+def _format_reject_flags(verdict: VLVerdict) -> str:
+    flags: list[str] = []
+    if verdict.has_text:
+        flags.append("text-detected")
+    if not verdict.single_reference:
+        flags.append("multiple-items")
+    if not verdict.correct_orientation:
+        flags.append("bad-orientation")
+    if not verdict.matches_subject:
+        flags.append("mismatch")
+    if not verdict.is_clear:
+        flags.append("unclear")
+    if not verdict.clean_background:
+        flags.append("cluttered-bg")
+    if not flags:
+        flags.append(f"low-score:{verdict.score}/10")
+    return ", ".join(flags)
+
+
+def _clean_existing_folder(
+    target_dir: Path,
+    judge: LocalVLJudge,
+    args: argparse.Namespace,
+    subject_spec: SubjectSpec,
+) -> int:
+    """Re-verify already saved images in ``target_dir`` and delete failing ones."""
+    removed = 0
+    for path in sorted(target_dir.iterdir()):
+        if not path.is_file() or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}:
+            continue
+        try:
+            data = path.read_bytes()
+            with Image.open(BytesIO(data)) as img:
+                preview_b64, preview_mime = encode_preview(img)
+        except Exception:
+            path.unlink(missing_ok=True)
+            removed += 1
+            print(f"  CLEAN  Removed unreadable image: {path.name}")
+            continue
+
+        verdict = judge.evaluate(
+            preview_b64,
+            preview_mime,
+            subject=args.query,
+            subject_spec=subject_spec,
+            strict_no_bg=args.no_bg,
+            require_single_item=False if args.allow_multiple else None,
+            orientation_rule=args.orientation,
+            min_score=args.min_score,
+            custom_criteria=args.criteria,
+        )
+        if not verdict.accepted:
+            path.unlink(missing_ok=True)
+            removed += 1
+            print(f"  CLEAN  Removed {path.name} ({_format_reject_flags(verdict)}) - {verdict.reason}")
+    return removed
+
+
+def run_pipeline(args: argparse.Namespace) -> int:
+    if args.count <= 0:
+        print("Error: --count must be at least 1.", file=sys.stderr)
+        return 2
+
+    folder_name = args.folder or slugify_folder_name(args.query)
+    target_dir = args.out_dir / folder_name
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    judge: LocalVLJudge | None = None
+    active_model: str | None = None
+    auto_pull = not args.no_pull
+    if not args.no_vl:
+        judge = LocalVLJudge(
+            api_base=args.api_base,
+            api_key=args.api_key,
+            model=args.model,
+            auto_pull=auto_pull,
+        )
+        try:
+            active_model = judge.resolve_model()
+        except VLMConnectionError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            judge.close()
+            return 1
+        print(f"Using local VLM: {active_model} ({args.api_base})")
+    else:
+        print("VLM filtering disabled (--no-vl): saving valid non-duplicate images.")
+
+    require_single_override = False if args.allow_multiple else None
+    if args.no_vl or args.no_describe:
+        subject_spec = fallback_subject_spec(
+            args.query,
+            orientation_override=args.orientation,
+            description_override=args.description,
+            require_single_item=not args.allow_multiple,
+        )
+    else:
+        try:
+            subject_spec = generate_subject_spec(
+                args.query,
+                api_base=args.desc_api_base or args.api_base,
+                api_key=args.api_key,
+                desc_model=args.desc_model,
+                vl_model=active_model,
+                auto_pull=auto_pull,
+                orientation_override=args.orientation,
+                description_override=args.description,
+                require_single_override=require_single_override,
+            )
+        except LLMConnectionError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            if judge is not None:
+                judge.close()
+            return 1
+        if subject_spec.used_model:
+            unload_note = " (unloaded)" if subject_spec.unloaded else ""
+            print(f"Subject description from {subject_spec.used_model}{unload_note}:")
+        else:
+            print("Subject specification:")
+        print(f"  Description: {subject_spec.visual_description}")
+        print(f"  Orientation: {subject_spec.orientation_rule}")
+
+    if args.clean_existing and judge is not None:
+        try:
+            removed = _clean_existing_folder(target_dir, judge, args, subject_spec)
+            if removed:
+                print(f"Removed {removed} non-conforming existing image(s) from {target_dir}/.")
+        except VLMConnectionError as exc:
+            print(f"Error communicating with VLM while cleaning existing files: {exc}", file=sys.stderr)
+            judge.close()
+            return 1
+
+    seen_sha256, seen_dhashes = load_existing_hashes(target_dir)
+    existing_count = len(seen_sha256)
+    if existing_count >= args.count:
+        print(
+            f"Folder {target_dir} already contains {existing_count} images "
+            f"(target: {args.count}). Nothing to do."
+        )
+        if judge is not None:
+            judge.close()
+        return 0
+
+    needed = args.count - existing_count
+    next_idx = next_image_index(target_dir)
+    search_term = args.search_query or args.query
+    extra_queries = [] if args.search_query else list(subject_spec.search_queries)
+    if args.no_bg and not args.search_query:
+        for q in (f"{search_term} white background", f"{search_term} isolated"):
+            if q not in extra_queries:
+                extra_queries.append(q)
+
+    print(
+        f"Searching for {args.query!r} (safesearch={args.safesearch}) -> "
+        f"saving {needed} more approved image(s) into {target_dir}/"
+    )
+
+    saved = 0
+    inspected = 0
+    refusal_streak = 0
+    report_entries: list[dict[str, object]] = []
+
+    try:
+        candidate_stream = iter_search_images(
+            search_term,
+            safesearch=args.safesearch,
+            region=args.region,
+            extra_queries=extra_queries,
+            max_candidates=args.max_candidates,
+        )
+
+        with httpx.Client(timeout=15.0, headers=DEFAULT_HEADERS) as dl_client:
+            for pos, cand in enumerate(candidate_stream, start=1):
+                if saved >= needed:
+                    break
+                inspected = pos
+
+                img, skip_reason = download_candidate(
+                    dl_client,
+                    cand.url,
+                    min_size=args.min_size,
+                    seen_sha256=seen_sha256,
+                    seen_dhashes=seen_dhashes,
+                )
+                if img is None:
+                    print(f"  [{pos}] SKIP   ({skip_reason}) {cand.url}")
+                    if args.save_report:
+                        report_entries.append(
+                            {"url": cand.url, "status": "skipped", "reason": skip_reason}
+                        )
+                    continue
+
+                if judge is not None:
+                    try:
+                        verdict = judge.evaluate(
+                            img.preview_b64,
+                            img.preview_mime,
+                            subject=args.query,
+                            subject_spec=subject_spec,
+                            strict_no_bg=args.no_bg,
+                            require_single_item=False if args.allow_multiple else None,
+                            orientation_rule=args.orientation,
+                            min_score=args.min_score,
+                            custom_criteria=args.criteria,
+                        )
+                    except VLMConnectionError as exc:
+                        print(f"\nError communicating with VLM: {exc}", file=sys.stderr)
+                        return 1
+
+                    if verdict.refused:
+                        refusal_streak += 1
+                    else:
+                        refusal_streak = 0
+
+                    if refusal_streak >= 3:
+                        print(
+                            "\nWarning: The local model refused 3 consecutive images. "
+                            "Use an uncensored/abliterated VL checkpoint such as "
+                            "'huihui_ai/qwen3-vl-abliterated:8b-instruct' in Ollama.",
+                            file=sys.stderr,
+                        )
+                        refusal_streak = 0
+
+                    if not verdict.accepted:
+                        flags = _format_reject_flags(verdict)
+                        print(
+                            f"  [{pos}] REJECT ({flags}, score={verdict.score}/10) - {verdict.reason}"
+                        )
+                        if args.save_report:
+                            report_entries.append(
+                                {
+                                    "url": cand.url,
+                                    "status": "rejected",
+                                    "flags": flags,
+                                    "score": verdict.score,
+                                    "reason": verdict.reason,
+                                }
+                            )
+                        continue
+                    verdict_info = f"score={verdict.score}/10 - {verdict.reason}"
+                else:
+                    verdict_info = f"{img.width}x{img.height}"
+
+                filename = f"{next_idx:03d}_{img.sha256[:8]}{img.extension}"
+                out_path = target_dir / filename
+                out_path.write_bytes(img.raw_bytes)
+
+                seen_sha256.add(img.sha256)
+                seen_dhashes.append(img.dhash)
+                next_idx += 1
+                saved += 1
+
+                total_now = existing_count + saved
+                print(
+                    f"  [{pos}] KEEP   ({total_now}/{args.count}) "
+                    f"{filename} [{img.width}x{img.height}] ({verdict_info})"
+                )
+                if args.save_report:
+                    report_entries.append(
+                        {
+                            "file": filename,
+                            "url": cand.url,
+                            "status": "kept",
+                            "width": img.width,
+                            "height": img.height,
+                            "info": verdict_info,
+                        }
+                    )
+    except SearchBackendError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        if judge is not None:
+            judge.close()
+
+    if args.save_report:
+        (target_dir / "_report.json").write_text(
+            json.dumps(report_entries, indent=2), encoding="utf-8"
+        )
+
+    total_final = existing_count + saved
+    if inspected == 0:
+        print("No candidate images returned by search.", file=sys.stderr)
+        return 1
+
+    print(
+        f"\nDone: inspected {inspected} candidate(s), saved {saved} new image(s). "
+        f"{target_dir}/ now has {total_final}/{args.count} images."
+    )
+    if total_final < args.count:
+        print(
+            "Stopped because no more candidate images could be found before reaching target count.",
+            file=sys.stderr,
+        )
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return run_pipeline(args)

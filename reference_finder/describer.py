@@ -1,0 +1,215 @@
+"""Small-model subject describer that loads, generates a visual reference spec, and unloads."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import httpx
+
+from .llm_utils import (
+    DEFAULT_DESC_MODEL,
+    LLMConnectionError,
+    auth_headers,
+    ensure_model_available,
+    extract_json_object,
+    extract_message_text,
+    is_refusal_response,
+    list_ollama_tags,
+    list_server_models,
+    pick_small_describer_model,
+    unload_ollama_model,
+)
+
+DEFAULT_ORIENTATION_RULE = (
+    "The main subject must be upright and properly oriented: the top/tip at the top and "
+    "the base/bottom at the bottom (not sideways/horizontal, heavily tilted, or upside down)."
+)
+
+
+@dataclass(slots=True)
+class SubjectSpec:
+    """Visual reference specification passed to the VL judge and search expander."""
+
+    query: str
+    visual_description: str
+    orientation_rule: str = DEFAULT_ORIENTATION_RULE
+    require_single_item: bool = True
+    search_queries: list[str] = field(default_factory=list)
+    used_model: str | None = None
+    unloaded: bool = False
+
+
+def build_describer_prompt(query: str) -> str:
+    """Create the prompt asking a small LLM what ``query`` looks like visually."""
+    return (
+        f"You are preparing a visual verification specification for an artist/reference image search "
+        f"for the subject: {query!r}.\n"
+        "Describe purely objectively what this subject looks like in a clean reference photograph.\n"
+        "Respond with ONLY a single JSON object:\n"
+        "{\n"
+        '  "visual_description": "2-3 concise sentences describing its physical shape, parts, texture, and visual traits so a vision model can verify it accurately",\n'
+        '  "require_single_item": true if this is normally a single object/item (false only if it inherently requires multiple people/things),\n'
+        '  "orientation_rule": "Exact upright placement rule for a clean reference shot (e.g. tip/head/top at the top edge, base/bottom at the bottom edge, not sideways/horizontal or upside down)",\n'
+        '  "search_queries": ["3 to 5 clean image search query variations without text/collages, e.g. \'<subject> isolated\', \'<subject> white background\', \'<subject> studio photo\'"]\n'
+        "}"
+    )
+
+
+def fallback_subject_spec(
+    query: str,
+    *,
+    orientation_override: str | None = None,
+    description_override: str | None = None,
+    require_single_item: bool = True,
+) -> SubjectSpec:
+    """Build a deterministic fallback specification when no describer model is used."""
+    desc = description_override or (
+        f"A clear, unobstructed visual reference photograph depicting {query!r} as the sole main subject."
+    )
+    return SubjectSpec(
+        query=query,
+        visual_description=desc,
+        orientation_rule=orientation_override or DEFAULT_ORIENTATION_RULE,
+        require_single_item=require_single_item,
+        search_queries=[
+            f"{query} isolated",
+            f"{query} white background",
+            f"single {query}",
+            f"{query} studio photo",
+        ],
+    )
+
+
+def generate_subject_spec(
+    query: str,
+    *,
+    api_base: str = "http://localhost:11434/v1",
+    api_key: str = "local",
+    desc_model: str | None = None,
+    vl_model: str | None = None,
+    auto_pull: bool = True,
+    orientation_override: str | None = None,
+    description_override: str | None = None,
+    require_single_override: bool | None = None,
+    timeout: float = 60.0,
+    client: httpx.Client | None = None,
+) -> SubjectSpec:
+    """Call a small local model to describe ``query``, then unload it from VRAM."""
+    if description_override:
+        return fallback_subject_spec(
+            query,
+            orientation_override=orientation_override,
+            description_override=description_override,
+            require_single_item=True if require_single_override is None else require_single_override,
+        )
+
+    owns_client = client is None
+    http = client or httpx.Client(timeout=timeout)
+    base = api_base.rstrip("/")
+    try:
+        chosen_model = desc_model
+        if chosen_model:
+            ensure_model_available(http, base, chosen_model, auto_pull=auto_pull)
+        else:
+            tags = list_ollama_tags(http, base)
+            if tags is not None:
+                chosen_model = pick_small_describer_model(tags, vl_model=vl_model)
+                if not chosen_model:
+                    if auto_pull:
+                        chosen_model = DEFAULT_DESC_MODEL
+                        ensure_model_available(http, base, chosen_model, auto_pull=True)
+                    else:
+                        chosen_model = vl_model
+            else:
+                model_ids = list_server_models(http, base, api_key)
+                chosen_model = (
+                    pick_small_describer_model(model_ids, vl_model=vl_model)
+                    or vl_model
+                    or (model_ids[0] if model_ids else None)
+                )
+
+        if not chosen_model:
+            return fallback_subject_spec(
+                query,
+                orientation_override=orientation_override,
+                require_single_item=(
+                    True if require_single_override is None else require_single_override
+                ),
+            )
+
+        models_to_try = [chosen_model]
+        if vl_model and vl_model != chosen_model:
+            models_to_try.append(vl_model)
+
+        for idx, model_name in enumerate(models_to_try):
+            unloaded = False
+            raw_text = ""
+            try:
+                resp = http.post(
+                    f"{base}/chat/completions",
+                    headers=auth_headers(api_key),
+                    json={
+                        "model": model_name,
+                        "temperature": 0.2,
+                        "max_tokens": 350,
+                        "messages": [{"role": "user", "content": build_describer_prompt(query)}],
+                    },
+                    timeout=timeout,
+                )
+                resp.raise_for_status()
+                raw_text = extract_message_text(resp.json())
+            except httpx.HTTPError as exc:
+                if idx == len(models_to_try) - 1:
+                    raise LLMConnectionError(
+                        f"Failed calling describer model {model_name!r} at {base}: {exc}"
+                    ) from exc
+                continue
+            finally:
+                # Unload the small describer model so VRAM is free for the VL checkpoint.
+                if model_name != vl_model:
+                    unloaded = unload_ollama_model(http, base, model_name)
+
+            parsed = extract_json_object(raw_text)
+            if parsed is None:
+                if is_refusal_response(raw_text) and idx < len(models_to_try) - 1:
+                    continue
+                spec = fallback_subject_spec(
+                    query,
+                    orientation_override=orientation_override,
+                    require_single_item=(
+                        True if require_single_override is None else require_single_override
+                    ),
+                )
+                spec.used_model = model_name
+                spec.unloaded = unloaded
+                return spec
+
+            visual_desc = str(parsed.get("visual_description") or "").strip()
+            orientation = orientation_override or str(parsed.get("orientation_rule") or "").strip()
+            raw_queries = parsed.get("search_queries")
+            extra_queries = (
+                [str(q).strip() for q in raw_queries if isinstance(q, str) and q.strip()]
+                if isinstance(raw_queries, list)
+                else []
+            )
+            single_flag = (
+                require_single_override
+                if require_single_override is not None
+                else bool(parsed.get("require_single_item", True))
+            )
+
+            fallback = fallback_subject_spec(query)
+            return SubjectSpec(
+                query=query,
+                visual_description=visual_desc or fallback.visual_description,
+                orientation_rule=orientation or DEFAULT_ORIENTATION_RULE,
+                require_single_item=single_flag,
+                search_queries=extra_queries or fallback.search_queries,
+                used_model=model_name,
+                unloaded=unloaded,
+            )
+
+        return fallback_subject_spec(query, orientation_override=orientation_override)
+    finally:
+        if owns_client:
+            http.close()

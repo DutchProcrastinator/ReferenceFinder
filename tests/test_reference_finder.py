@@ -1,0 +1,537 @@
+"""Unit tests for ReferenceFinder (fully offline using mocks and synthetic images)."""
+
+from __future__ import annotations
+
+from io import BytesIO
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import httpx
+from PIL import Image, ImageDraw
+
+from reference_finder import cli, describer, downloader, llm_utils, search, vl_judge
+
+
+def make_png_bytes(
+    width: int = 512,
+    height: int = 512,
+    color: tuple[int, ...] = (220, 40, 40),
+    mode: str = "RGB",
+    pattern: int = 0,
+) -> bytes:
+    """Create a valid in-memory PNG image with distinct geometry for dHash testing."""
+    img = Image.new(mode, (width, height), color)
+    draw = ImageDraw.Draw(img)
+    if pattern == 0:
+        draw.rectangle([width // 4, height // 4, width * 3 // 4, height * 3 // 4], fill=(20, 20, 20))
+    elif pattern == 1:
+        draw.ellipse([width // 6, height // 3, width * 5 // 6, height * 2 // 3], fill=(240, 240, 240))
+    elif pattern == 2:
+        draw.polygon([(width // 2, 20), (width - 20, height - 20), (20, height - 20)], fill=(10, 120, 220))
+    else:
+        draw.line([(0, 0), (width, height)], fill=(255, 255, 0), width=16)
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class SearchTests(unittest.TestCase):
+    def test_iter_search_images_paginates_and_expands_queries(self) -> None:
+        calls: list[tuple[str, int]] = []
+
+        class FakeDDGSPaginated:
+            def __enter__(self) -> "FakeDDGSPaginated":
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                return None
+
+            def images(
+                self,
+                query: str,
+                region: str = "wt-wt",
+                safesearch: str = "moderate",
+                max_results: int | None = None,
+                page: int = 1,
+            ) -> list[dict[str, object]]:
+                calls.append((query, page))
+                if query == "dildo" and page == 1:
+                    return [
+                        {"image": "https://example.com/p1_a.jpg"},
+                        {"image": "https://example.com/p1_b.jpg"},
+                    ]
+                if query == "dildo" and page == 2:
+                    return [{"image": "https://example.com/p2_a.jpg"}]
+                if query == "dildo isolated" and page == 1:
+                    return [
+                        {"image": "https://example.com/p1_a.jpg"},  # duplicate across query
+                        {"image": "https://example.com/iso_1.jpg"},
+                    ]
+                return []
+
+        with patch("reference_finder.search._import_ddgs", return_value=FakeDDGSPaginated):
+            results = list(
+                search.iter_search_images(
+                    "dildo",
+                    safesearch="off",
+                    extra_queries=["dildo isolated"],
+                    page_size=2,
+                )
+            )
+
+        self.assertEqual(
+            [r.url for r in results],
+            [
+                "https://example.com/p1_a.jpg",
+                "https://example.com/p1_b.jpg",
+                "https://example.com/p2_a.jpg",
+                "https://example.com/iso_1.jpg",
+            ],
+        )
+        self.assertIn(("dildo", 1), calls)
+        self.assertIn(("dildo", 2), calls)
+        self.assertIn(("dildo", 3), calls)
+        self.assertIn(("dildo isolated", 1), calls)
+
+    def test_search_images_supports_legacy_keywords_signature(self) -> None:
+        captured: dict[str, object] = {}
+
+        class FakeDDGSKeywords:
+            def __enter__(self) -> "FakeDDGSKeywords":
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                return None
+
+            def images(
+                self,
+                keywords: str,
+                region: str = "wt-wt",
+                safesearch: str = "moderate",
+                max_results: int | None = None,
+            ) -> list[dict[str, object]]:
+                captured["keywords"] = keywords
+                captured["safesearch"] = safesearch
+                return [{"image": "https://example.com/legacy.jpg"}]
+
+        with patch("reference_finder.search._import_ddgs", return_value=FakeDDGSKeywords):
+            results = search.search_images("test", safesearch="off")
+
+        self.assertEqual(captured["keywords"], "test")
+        self.assertEqual(captured["safesearch"], "off")
+        self.assertEqual(len(results), 1)
+
+
+class DownloaderTests(unittest.TestCase):
+    def test_validate_and_prepare_image_filters(self) -> None:
+        small = make_png_bytes(200, 200)
+        ok_small, reason = downloader.validate_and_prepare_image("https://x/s.png", small, min_size=400)
+        self.assertIsNone(ok_small)
+        self.assertIn("too small", reason or "")
+
+        banner = make_png_bytes(2000, 400)
+        ok_banner, reason = downloader.validate_and_prepare_image("https://x/b.png", banner, min_size=400)
+        self.assertIsNone(ok_banner)
+        self.assertIn("extreme aspect ratio", reason or "")
+
+        valid_rgba = make_png_bytes(500, 500, color=(255, 255, 255, 0), mode="RGBA")
+        prepared, reason = downloader.validate_and_prepare_image("https://x/ok.png", valid_rgba, min_size=400)
+        self.assertIsNone(reason)
+        assert prepared is not None
+        self.assertEqual(prepared.extension, ".png")
+        self.assertEqual(prepared.preview_mime, "image/png")
+
+    def test_download_candidate_checks_http_and_duplicates(self) -> None:
+        img1 = make_png_bytes(500, 500, pattern=0)
+        img2 = make_png_bytes(500, 500, pattern=1)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/html":
+                return httpx.Response(200, headers={"content-type": "text/html"}, text="<html></html>")
+            if request.url.path == "/404":
+                return httpx.Response(404)
+            if request.url.path == "/img1.png":
+                return httpx.Response(200, headers={"content-type": "image/png"}, content=img1)
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=img2)
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        seen_sha: set[str] = set()
+        seen_dhash: list[int] = []
+
+        res_html, reason_html = downloader.download_candidate(client, "https://example.com/html")
+        self.assertIsNone(res_html)
+        self.assertIn("non-image", reason_html or "")
+
+        res_404, reason_404 = downloader.download_candidate(client, "https://example.com/404")
+        self.assertIsNone(res_404)
+        self.assertEqual(reason_404, "HTTP 404")
+
+        first, err = downloader.download_candidate(
+            client, "https://example.com/img1.png", seen_sha256=seen_sha, seen_dhashes=seen_dhash
+        )
+        self.assertIsNone(err)
+        assert first is not None
+        seen_sha.add(first.sha256)
+        seen_dhash.append(first.dhash)
+
+        dup, err_dup = downloader.download_candidate(
+            client, "https://example.com/img1.png", seen_sha256=seen_sha, seen_dhashes=seen_dhash
+        )
+        self.assertIsNone(dup)
+        self.assertEqual(err_dup, "exact duplicate")
+
+        second, err2 = downloader.download_candidate(
+            client, "https://example.com/img2.png", seen_sha256=seen_sha, seen_dhashes=seen_dhash
+        )
+        self.assertIsNone(err2)
+        self.assertIsNotNone(second)
+
+
+class DescriberTests(unittest.TestCase):
+    def test_describer_picks_small_model_generates_spec_and_unloads(self) -> None:
+        unload_calls: list[dict[str, object]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/tags":
+                return httpx.Response(
+                    200,
+                    json={
+                        "models": [
+                            {"name": "huihui_ai/qwen3-vl-abliterated:8b-instruct"},
+                            {"name": "qwen3:1.7b"},
+                        ]
+                    },
+                )
+            if request.url.path == "/v1/models":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {"id": "huihui_ai/qwen3-vl-abliterated:8b-instruct"},
+                            {"id": "qwen3:1.7b"},
+                        ]
+                    },
+                )
+            if request.url.path == "/api/generate":
+                unload_calls.append(json.loads(request.content.decode("utf-8")))
+                return httpx.Response(200, json={"done": True})
+            body = json.loads(request.content.decode("utf-8"))
+            self.assertEqual(body["model"], "qwen3:1.7b")
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "visual_description": "Cylindrical smooth toy with rounded tip and flared base.",
+                                        "require_single_item": True,
+                                        "orientation_rule": "Tip at top edge, base at bottom edge.",
+                                        "search_queries": ["dildo white background", "single dildo"],
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                },
+            )
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        spec = describer.generate_subject_spec(
+            "dildo",
+            api_base="http://localhost:11434/v1",
+            vl_model="huihui_ai/qwen3-vl-abliterated:8b-instruct",
+            client=client,
+        )
+        self.assertEqual(spec.used_model, "qwen3:1.7b")
+        self.assertTrue(spec.unloaded)
+        self.assertIn("rounded tip", spec.visual_description)
+        self.assertEqual(spec.orientation_rule, "Tip at top edge, base at bottom edge.")
+        self.assertEqual(unload_calls, [{"model": "qwen3:1.7b", "keep_alive": 0}])
+
+    def test_describer_falls_back_to_vl_model_on_small_model_refusal(self) -> None:
+        tried_models: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/tags":
+                return httpx.Response(
+                    200,
+                    json={
+                        "models": [
+                            {"name": "qwen3:1.7b"},
+                            {"name": "huihui_ai/qwen3-vl-abliterated:8b-instruct"},
+                        ]
+                    },
+                )
+            if request.url.path == "/api/generate":
+                return httpx.Response(200, json={"done": True})
+            body = json.loads(request.content.decode("utf-8"))
+            tried_models.append(body["model"])
+            if body["model"] == "qwen3:1.7b":
+                return httpx.Response(
+                    200,
+                    json={"choices": [{"message": {"content": "I cannot assist with explicit content."}}]},
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "visual_description": "Clear visual spec from uncensored model.",
+                                        "require_single_item": True,
+                                        "orientation_rule": "Tip at top, base at bottom.",
+                                        "search_queries": ["dildo studio"],
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                },
+            )
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        spec = describer.generate_subject_spec(
+            "dildo",
+            desc_model="qwen3:1.7b",
+            vl_model="huihui_ai/qwen3-vl-abliterated:8b-instruct",
+            client=client,
+        )
+        self.assertEqual(tried_models, ["qwen3:1.7b", "huihui_ai/qwen3-vl-abliterated:8b-instruct"])
+        self.assertEqual(spec.used_model, "huihui_ai/qwen3-vl-abliterated:8b-instruct")
+
+
+class VLJudgeTests(unittest.TestCase):
+    def test_extract_json_handles_think_tags_and_fences(self) -> None:
+        raw = (
+            "<think>checking image</think>\n"
+            "```json\n"
+            '{"matches_subject": true, "has_text": false, "single_reference": true, '
+            '"correct_orientation": true, "is_clear": true, "clean_background": true, '
+            '"score": 9, "reason": "sharp studio shot"}\n'
+            "```"
+        )
+        parsed = llm_utils.extract_json_object(raw)
+        assert parsed is not None
+        self.assertEqual(parsed["score"], 9)
+        self.assertFalse(parsed["has_text"])
+
+    def test_evaluate_enforces_no_text_single_reference_and_orientation(self) -> None:
+        verdicts_queue = iter(
+            [
+                {
+                    "matches_subject": True,
+                    "has_text": False,
+                    "single_reference": True,
+                    "correct_orientation": True,
+                    "is_clear": True,
+                    "clean_background": True,
+                    "score": 9,
+                    "reason": "clean upright single item",
+                },
+                {
+                    "matches_subject": True,
+                    "has_text": True,
+                    "single_reference": True,
+                    "correct_orientation": True,
+                    "is_clear": True,
+                    "clean_background": True,
+                    "score": 10,
+                    "reason": "contains product label text",
+                },
+                {
+                    "matches_subject": True,
+                    "has_text": False,
+                    "single_reference": False,
+                    "correct_orientation": True,
+                    "is_clear": True,
+                    "clean_background": True,
+                    "score": 9,
+                    "reason": "shows two dildos side by side",
+                },
+                {
+                    "matches_subject": True,
+                    "has_text": False,
+                    "single_reference": True,
+                    "correct_orientation": False,
+                    "is_clear": True,
+                    "clean_background": True,
+                    "score": 9,
+                    "reason": "lying horizontally instead of tip at top",
+                },
+            ]
+        )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/tags":
+                return httpx.Response(
+                    200,
+                    json={"models": [{"name": "huihui_ai/qwen3-vl-abliterated:8b-instruct"}]},
+                )
+            if request.url.path == "/v1/models":
+                return httpx.Response(
+                    200,
+                    json={"data": [{"id": "huihui_ai/qwen3-vl-abliterated:8b-instruct"}]},
+                )
+            body = json.loads(request.content.decode("utf-8"))
+            prompt_text = body["messages"][0]["content"][0]["text"]
+            self.assertIn("Rounded tip at top", prompt_text)
+            if "refuse-case" in prompt_text:
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {"message": {"content": "I'm sorry, I can't assist with explicit content."}}
+                        ]
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps(next(verdicts_queue))}}]},
+            )
+
+        spec = describer.SubjectSpec(
+            query="dildo",
+            visual_description="Single smooth toy.",
+            orientation_rule="Rounded tip at top, base at bottom.",
+        )
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        with vl_judge.LocalVLJudge(api_base="http://localhost:11434/v1", client=client) as judge:
+            ok = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="dildo", subject_spec=spec)
+            self.assertTrue(ok.accepted)
+
+            has_text = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="dildo", subject_spec=spec)
+            self.assertFalse(has_text.accepted)
+            self.assertTrue(has_text.has_text)
+
+            two_items = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="dildo", subject_spec=spec)
+            self.assertFalse(two_items.accepted)
+            self.assertFalse(two_items.single_reference)
+
+            wrong_orient = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="dildo", subject_spec=spec)
+            self.assertFalse(wrong_orient.accepted)
+            self.assertFalse(wrong_orient.correct_orientation)
+
+            refused = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="refuse-case", subject_spec=spec)
+            self.assertFalse(refused.accepted)
+            self.assertTrue(refused.refused)
+
+
+class CLITests(unittest.TestCase):
+    def test_end_to_end_clean_existing_and_collect_target(self) -> None:
+        img_existing_bad_text = make_png_bytes(500, 500, pattern=3)
+        img_good_1 = make_png_bytes(500, 500, pattern=0)
+        img_bad_two = make_png_bytes(500, 500, pattern=1)
+        img_good_2 = make_png_bytes(500, 500, pattern=2)
+
+        def dl_handler(request: httpx.Request) -> httpx.Response:
+            mapping = {
+                "/good1.png": img_good_1,
+                "/bad_two.png": img_bad_two,
+                "/good2.png": img_good_2,
+            }
+            content = mapping.get(request.url.path)
+            if content is None:
+                return httpx.Response(404)
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=content)
+
+        candidates = [
+            search.ImageCandidate(url="https://example.com/good1.png"),
+            search.ImageCandidate(url="https://example.com/bad_two.png"),
+            search.ImageCandidate(url="https://example.com/good2.png"),
+        ]
+
+        # 1st call cleans existing file (has_text=True -> deleted),
+        # next 3 calls inspect the 3 streamed search candidates.
+        eval_results = iter(
+            [
+                vl_judge.VLVerdict(False, True, True, True, True, True, True, 9, "text overlay"),
+                vl_judge.VLVerdict(True, True, False, True, True, True, True, 9, "clean single upright"),
+                vl_judge.VLVerdict(False, True, False, False, True, True, True, 8, "two items shown"),
+                vl_judge.VLVerdict(True, True, False, True, True, True, True, 8, "sharp upright"),
+            ]
+        )
+
+        spec = describer.SubjectSpec(
+            query="dildo",
+            visual_description="Single toy with rounded tip.",
+            orientation_rule="Tip at top, base at bottom.",
+            search_queries=["dildo white background"],
+            used_model="qwen3:1.7b",
+            unloaded=True,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_root = Path(tmp)
+            target = out_root / "dildo"
+            target.mkdir(parents=True)
+            old_bad = target / "001_oldbad.png"
+            old_bad.write_bytes(img_existing_bad_text)
+
+            with (
+                patch("reference_finder.cli.iter_search_images", return_value=iter(candidates)),
+                patch(
+                    "reference_finder.cli.httpx.Client",
+                    return_value=httpx.Client(transport=httpx.MockTransport(dl_handler)),
+                ),
+                patch("reference_finder.cli.LocalVLJudge.resolve_model", return_value="qwen3-vl-abliterated"),
+                patch("reference_finder.cli.generate_subject_spec", return_value=spec),
+                patch("reference_finder.cli.LocalVLJudge.evaluate", side_effect=lambda *a, **kw: next(eval_results)),
+            ):
+                rc = cli.main(["dildo", "-n", "2", "-o", str(out_root), "--clean-existing", "--save-report"])
+
+            self.assertEqual(rc, 0)
+            self.assertFalse(old_bad.exists())
+            saved_pngs = sorted(p.name for p in target.glob("*.png"))
+            self.assertEqual(len(saved_pngs), 2)
+            self.assertTrue((target / "_report.json").exists())
+
+
+class LLMUtilsTests(unittest.TestCase):
+    def test_ensure_model_available_auto_pull_and_no_pull(self) -> None:
+        pull_requests: list[dict[str, object]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/tags":
+                return httpx.Response(200, json={"models": [{"name": "existing:latest"}]})
+            if request.url.path == "/api/pull":
+                pull_requests.append(json.loads(request.content.decode("utf-8")))
+                stream_body = "\n".join(
+                    [
+                        json.dumps({"status": "downloading", "completed": 50, "total": 100}),
+                        json.dumps({"status": "success"}),
+                    ]
+                )
+                return httpx.Response(200, text=stream_body)
+            return httpx.Response(404)
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+
+        # Already installed (with :latest normalization) -> no pull.
+        llm_utils.ensure_model_available(client, "http://localhost:11434/v1", "existing", auto_pull=False)
+        self.assertEqual(pull_requests, [])
+
+        # Missing with auto_pull=False -> raises LLMConnectionError.
+        with self.assertRaises(llm_utils.LLMConnectionError):
+            llm_utils.ensure_model_available(
+                client, "http://localhost:11434/v1", llm_utils.DEFAULT_VL_MODEL, auto_pull=False
+            )
+
+        # Missing with auto_pull=True -> triggers POST /api/pull.
+        llm_utils.ensure_model_available(
+            client, "http://localhost:11434/v1", llm_utils.DEFAULT_VL_MODEL, auto_pull=True
+        )
+        self.assertEqual(
+            pull_requests,
+            [{"model": llm_utils.DEFAULT_VL_MODEL, "stream": True}],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

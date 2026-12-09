@@ -1,0 +1,88 @@
+# ReferenceFinder
+
+**ReferenceFinder** is a local Python CLI tool that scrapes image search results (with SafeSearch off by default) and filters them through a **local Vision-Language Model** so only clear, high-quality reference images with no text, a single upright subject, and minimal background clutter are saved into `./<query>/`.
+
+It keeps paginating through search results and query variations until the target number of approved images (default: `20`) is saved, or no more candidate images can be found.
+
+## Quick Setup & Run Commands
+
+### 1. Local AI Server (Ollama — Private, Uncensored, GPU-Accelerated)
+Running a local OpenAI-compatible server via **Ollama** (or `llama-server` / LM Studio via `--api-base`) avoids loading PyTorch/Transformers inside Python and supports AMD ROCm GPUs automatically on Linux:
+
+```bash
+curl -fsSL https://ollama.com/install.sh | sh
+ollama serve
+```
+
+If `--model` / `--desc-model` are omitted and no matching models are installed in Ollama yet, ReferenceFinder automatically pulls:
+- **Small describer model:** `huihui_ai/qwen3-abliterated:1.7b` (runs once at startup to describe the subject, orientation rule, and extra search queries, then unloads via `keep_alive: 0`)
+- **VL judge model:** `huihui_ai/qwen3-vl-abliterated:8b-instruct` (abliterated so explicit/adult references are judged objectively without safety refusals)
+
+*(Disable upfront description with `--no-describe`, or disable auto-pulling with `--no-pull`.)*
+
+### 2. Python Environment Setup
+```bash
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+### 3. Run Examples
+```bash
+# Default run: auto-pulls missing Ollama models, describes subject, and saves 20 clean upright images into ./dildo/
+python3 ref_finder.py "dildo" -n 20 --no-bg
+
+# Skip the small upfront describer model
+python3 ref_finder.py "dildo" -n 20 --no-bg --no-describe
+
+# Specify custom local models explicitly
+python3 ref_finder.py "dildo" -n 20 --no-bg \
+  --desc-model qwen3:1.7b \
+  --model huihui_ai/qwen3-vl-abliterated:8b-instruct
+
+# Re-verify existing images in ./dildo/ (deletes failing files) and top back up to 20
+python3 ref_finder.py "dildo" -n 20 --no-bg --clean-existing
+
+# Multi-person/scene query
+python3 ref_finder.py "bukkake" -n 20 --allow-multiple
+```
+
+### 4. Run Offline Tests
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+### Key CLI Options
+- `-n, --count`: Target approved image count (default: `20`).
+- `--no-bg`: Require plain/white/transparent/uniform backgrounds with zero clutter.
+- `--allow-multiple`: Allow multiple subjects in one frame (still rejects multi-panel collages).
+- `--orientation`: Override expected upright orientation rule (default: top/tip at top, base/bottom at bottom).
+- `--desc-model` / `--no-describe` / `--description`: Configure, disable, or manually supply the upfront subject description.
+- `--no-pull`: Disable automatic Ollama model pulling.
+- `--clean-existing`: Re-check saved images in the output folder and delete failing ones before collecting more.
+- `--min-score` / `--min-size`: Minimum VLM score `1–10` (default: `7`) and minimum short-side pixels (default: `400`).
+- `--safesearch`: `off` (default), `moderate`, or `on`.
+- `--save-report`: Write `_report.json` with accepted, rejected, and skipped candidate URLs.
+
+## Architecture Map
+
+```text
+ReferenceFinder/
+├── AGENTS.md                         # Auto-loaded agent rules, coding standards, and continuity protocol
+├── README.md                         # Project overview, setup/CLI usage, and architecture map
+├── TASKS.md                          # Live work tracker (focus, next steps, bugs, recently completed)
+├── DECISIONS.md                      # Lightweight Architecture Decision Record (ADR) log
+├── pyproject.toml                    # Package metadata, Python >=3.10 requirement, and `ref-finder` console script
+├── requirements.txt                  # Runtime dependencies (`ddgs`, `httpx`, `pillow`)
+├── ref_finder.py                     # Executable CLI wrapper delegating to `reference_finder.cli:main`
+├── reference_finder/
+│   ├── __init__.py                   # Package marker and version/export namespace
+│   ├── cli.py                        # Argument parsing, `--clean-existing` audit, and main collection loop
+│   ├── describer.py                  # Small-model `SubjectSpec` generator with Ollama VRAM unload (`keep_alive: 0`)
+│   ├── downloader.py                 # HTTP image fetching, Pillow validation, SHA-256 + dHash dedup, preview encoding
+│   ├── llm_utils.py                  # Local model discovery, Ollama `/api/tags` & `/api/pull`, unload, JSON/refusal parsing
+│   ├── search.py                     # Streaming DuckDuckGo (`ddgs`) paginator across pages and query variations
+│   └── vl_judge.py                   # OpenAI-compatible local VLM judge enforcing strict visual acceptance rules
+└── tests/
+    └── test_reference_finder.py      # Offline `unittest` suite using `httpx.MockTransport` and synthetic images
+```
