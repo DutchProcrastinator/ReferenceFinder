@@ -35,6 +35,7 @@ class SubjectSpec:
     orientation_rule: str = DEFAULT_ORIENTATION_RULE
     exclude_lookalikes: str = ""
     require_single_item: bool = True
+    allow_people: bool = False
     search_queries: list[str] = field(default_factory=list)
     used_model: str | None = None
     unloaded: bool = False
@@ -53,6 +54,7 @@ def build_describer_prompt(query: str) -> str:
         '  "visual_description": "2-3 concise sentences describing its exact physical shape, parts, texture, and defining visual traits so a vision model can verify it accurately",\n'
         '  "exclude_lookalikes": "1 concise sentence listing closely related or commonly confused items/variants and their telltale visual clues that MUST be rejected (e.g., extra attachments, buttons, controls, screens, cords, or different subtype shapes)",\n'
         '  "require_single_item": true if this is normally a single object/item (false only if it inherently requires multiple people/things),\n'
+        '  "allow_people": false if this is an inanimate object/product/animal/place that should be photographed alone with NO people, hands, fingers, or body parts holding or using it (true ONLY if the subject inherently involves a person, human body part, or human action),\n'
         '  "orientation_rule": "Exact upright placement rule naming which part must be near the TOP edge of the photo and which part must be near the BOTTOM edge (not sideways/horizontal, heavily tilted, or upside down)",\n'
         '  "search_queries": ["3 to 5 clean image search queries that find pure examples of this exact subject without text/collages (do NOT mention excluded traits or negatives in the queries), e.g. \'<subject> isolated\', \'<subject> white background\', \'<subject> studio photo\'"]\n'
         "}"
@@ -66,6 +68,7 @@ def fallback_subject_spec(
     description_override: str | None = None,
     exclude_override: str | None = None,
     require_single_item: bool = True,
+    allow_people: bool = False,
 ) -> SubjectSpec:
     """Build a deterministic fallback specification when no describer model is used."""
     desc = description_override or (
@@ -77,6 +80,7 @@ def fallback_subject_spec(
         orientation_rule=orientation_override or DEFAULT_ORIENTATION_RULE,
         exclude_lookalikes=(exclude_override or "").strip(),
         require_single_item=require_single_item,
+        allow_people=allow_people,
         search_queries=[
             f"{query} isolated",
             f"{query} white background",
@@ -99,10 +103,11 @@ def generate_subject_spec(
     description_override: str | None = None,
     exclude_override: str | None = None,
     require_single_override: bool | None = None,
+    allow_people_override: bool | None = None,
     timeout: float = 60.0,
     client: httpx.Client | None = None,
 ) -> SubjectSpec:
-    """Call a small local model to describe ``query``, then unload it from VRAM."""
+    """Call a local model to describe ``query``, then unload it if separate from ``vl_model``."""
     if description_override:
         return fallback_subject_spec(
             query,
@@ -110,6 +115,7 @@ def generate_subject_spec(
             description_override=description_override,
             exclude_override=exclude_override,
             require_single_item=True if require_single_override is None else require_single_override,
+            allow_people=False if allow_people_override is None else allow_people_override,
         )
 
     owns_client = client is None
@@ -144,6 +150,7 @@ def generate_subject_spec(
                 require_single_item=(
                     True if require_single_override is None else require_single_override
                 ),
+                allow_people=False if allow_people_override is None else allow_people_override,
             )
 
         models_to_try = [chosen_model]
@@ -190,6 +197,7 @@ def generate_subject_spec(
                     require_single_item=(
                         True if require_single_override is None else require_single_override
                     ),
+                    allow_people=False if allow_people_override is None else allow_people_override,
                 )
                 spec.used_model = model_name
                 spec.unloaded = unloaded
@@ -214,6 +222,11 @@ def generate_subject_spec(
                 if require_single_override is not None
                 else bool(parsed.get("require_single_item", True))
             )
+            allow_people_flag = (
+                allow_people_override
+                if allow_people_override is not None
+                else bool(parsed.get("allow_people", False))
+            )
 
             fallback = fallback_subject_spec(query)
             return SubjectSpec(
@@ -222,6 +235,7 @@ def generate_subject_spec(
                 orientation_rule=orientation or DEFAULT_ORIENTATION_RULE,
                 exclude_lookalikes=exclusions,
                 require_single_item=single_flag,
+                allow_people=allow_people_flag,
                 search_queries=extra_queries or fallback.search_queries,
                 used_model=model_name,
                 unloaded=unloaded,
@@ -231,6 +245,7 @@ def generate_subject_spec(
             query,
             orientation_override=orientation_override,
             exclude_override=exclude_override,
+            allow_people=False if allow_people_override is None else allow_people_override,
         )
     finally:
         if owns_client:

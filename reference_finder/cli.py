@@ -89,6 +89,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Allow multiple instances in one frame (still rejects multi-panel collages).",
     )
     parser.add_argument(
+        "--allow-people",
+        action="store_true",
+        help="Allow people, hands, or body parts in frame (by default rejected for object-only queries).",
+    )
+    parser.add_argument(
         "--orientation",
         default=None,
         help="Override expected orientation rule (default: upright with top/tip at top, base at bottom).",
@@ -220,6 +225,8 @@ def _format_reject_flags(verdict: VLVerdict) -> str:
     flags: list[str] = []
     if verdict.has_text:
         flags.append("text-detected")
+    if verdict.has_people:
+        flags.append("people-present")
     if not verdict.single_reference:
         flags.append("multiple-items")
     if not verdict.correct_orientation:
@@ -266,6 +273,7 @@ def _clean_existing_folder(
             subject_spec=subject_spec,
             strict_no_bg=args.no_bg,
             require_single_item=False if args.allow_multiple else None,
+            allow_people=True if args.allow_people else None,
             orientation_rule=args.orientation,
             min_score=args.min_score,
             custom_criteria=args.criteria,
@@ -313,6 +321,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         print("VLM filtering disabled (--no-vl): saving valid non-duplicate images.")
 
     require_single_override = False if args.allow_multiple else None
+    allow_people_override = True if args.allow_people else None
     if args.no_vl or args.no_describe:
         subject_spec = fallback_subject_spec(
             args.query,
@@ -320,6 +329,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
             description_override=args.description,
             exclude_override=args.exclude,
             require_single_item=not args.allow_multiple,
+            allow_people=args.allow_people,
         )
     else:
         try:
@@ -335,6 +345,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 description_override=args.description,
                 exclude_override=args.exclude,
                 require_single_override=require_single_override,
+                allow_people_override=allow_people_override,
             )
         except LLMConnectionError as exc:
             print(f"Error: {exc}", file=sys.stderr)
@@ -529,6 +540,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                             subject_spec=subject_spec,
                             strict_no_bg=args.no_bg,
                             require_single_item=False if args.allow_multiple else None,
+                            allow_people=True if args.allow_people else None,
                             orientation_rule=args.orientation,
                             min_score=args.min_score,
                             custom_criteria=args.criteria,

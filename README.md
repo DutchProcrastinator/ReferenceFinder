@@ -57,6 +57,7 @@ python3 -m unittest discover -s tests -v
 - `-n, --count`: Target approved image count (default: `20`).
 - `--no-bg`: Require plain/white/transparent/uniform backgrounds with zero clutter.
 - `--allow-multiple`: Allow multiple subjects in one frame (still rejects multi-panel collages).
+- `--allow-people`: Allow people, hands, or body parts in frame (automatically rejected by default for object-only queries).
 - `--orientation`: Override expected upright orientation rule (default: top/tip at top, base/bottom at bottom).
 - `--desc-model` / `--no-describe` / `--description`: Use a separate describer model (auto-unloaded after describing), disable the upfront description step, or supply a manual description (by default, the active VL model generates it).
 - `--exclude`: Add extra lookalikes or unwanted variants to reject (supplements the describer's automatic lookalike exclusions, e.g. `--exclude "vibrators, buttons, cords"`).

@@ -43,6 +43,7 @@ class VLVerdict:
     refused: bool = False
     raw_text: str = ""
     is_excluded_lookalike: bool = False
+    has_people: bool = False
     orientation: str = "upright"
     depicted_item: str = ""
 
@@ -53,6 +54,7 @@ def build_judge_prompt(
     subject_spec: SubjectSpec | None = None,
     strict_no_bg: bool = False,
     require_single_item: bool | None = None,
+    allow_people: bool | None = None,
     orientation_rule: str | None = None,
     custom_criteria: str | None = None,
 ) -> str:
@@ -72,6 +74,11 @@ def build_judge_prompt(
         if require_single_item is not None
         else (subject_spec.require_single_item if subject_spec else True)
     )
+    allow_people_mode = (
+        allow_people
+        if allow_people is not None
+        else (subject_spec.allow_people if subject_spec else False)
+    )
     orient_text = (
         orientation_rule
         or (subject_spec.orientation_rule if subject_spec else DEFAULT_ORIENTATION_RULE)
@@ -87,13 +94,20 @@ def build_judge_prompt(
         if strict_no_bg
         else "7. clean_bg: true if background is uncluttered and does not distract from the subject."
     )
+    people_rule = (
+        ""
+        if allow_people_mode
+        else "\n8. people: true if ANY person, woman, man, face, hand, fingers, or human body part "
+        "appears anywhere in the image (holding, touching, using, or near the object; must be false)."
+    )
+    people_json = "" if allow_people_mode else ',"people":false'
     excl_header = f"Exclude lookalikes (MUST REJECT): {excl_text}\n" if excl_text else ""
     excl_rule = (
         f"2. lookalike: true if image depicts an excluded variant/cousin item or forbidden feature ({excl_text})."
         if excl_text
         else f"2. lookalike: true if image depicts a closely related subtype instead of exact {subject!r}."
     )
-    extra = f"\n8. extra: {custom_criteria}" if custom_criteria else ""
+    extra = f"\n9. extra: {custom_criteria}" if custom_criteria else ""
 
     return (
         f"Strict reference curator for EXACT subject: {subject!r}.\n"
@@ -109,9 +123,9 @@ def build_judge_prompt(
         f"If base/bottom is at top and tip points down, orient='upside_down' and upright=false. "
         f"upright=true ONLY if {orient_text}\n"
         "6. clear: true if sharp, well-lit, unobstructed, and uncropped.\n"
-        f"{bg_rule}{extra}\n\n"
+        f"{bg_rule}{people_rule}{extra}\n\n"
         "Return ONLY compact single-line JSON (no markdown, 2-6 word item and reason):\n"
-        '{"item":"2-5 words","lookalike":false,"match":true,"text":false,"single":true,'
+        f'{{"item":"2-5 words","lookalike":false,"match":true,"text":false,"single":true{people_json},'
         '"top_at":"top","orient":"upright","upright":true,"clear":true,"clean_bg":true,'
         '"score":8,"reason":"3-6 words"}'
     )
@@ -202,17 +216,24 @@ class LocalVLJudge:
         subject_spec: SubjectSpec | None = None,
         strict_no_bg: bool = False,
         require_single_item: bool | None = None,
+        allow_people: bool | None = None,
         orientation_rule: str | None = None,
         min_score: int = 7,
         custom_criteria: str | None = None,
     ) -> VLVerdict:
         """Ask the local VLM whether the image qualifies as a clean reference image."""
         model_name = self.resolve_model()
+        allow_people_mode = (
+            allow_people
+            if allow_people is not None
+            else (subject_spec.allow_people if subject_spec else False)
+        )
         prompt = build_judge_prompt(
             subject,
             subject_spec=subject_spec,
             strict_no_bg=strict_no_bg,
             require_single_item=require_single_item,
+            allow_people=allow_people_mode,
             orientation_rule=orientation_rule,
             custom_criteria=custom_criteria,
         )
@@ -291,6 +312,14 @@ class LocalVLJudge:
             parsed.get("text") if "text" in parsed else parsed.get("has_text"),
             default=False,
         )
+        has_people = (
+            False
+            if allow_people_mode
+            else _as_bool(
+                parsed.get("people") if "people" in parsed else parsed.get("has_people"),
+                default=False,
+            )
+        )
         single_reference = _as_bool(
             parsed.get("single") if "single" in parsed else parsed.get("single_reference"),
             default=True,
@@ -332,6 +361,7 @@ class LocalVLJudge:
         accepted = (
             matches_subject
             and not is_excluded_lookalike
+            and not has_people
             and not has_text
             and single_reference
             and correct_orientation
@@ -352,6 +382,7 @@ class LocalVLJudge:
             refused=False,
             raw_text=raw_text,
             is_excluded_lookalike=is_excluded_lookalike,
+            has_people=has_people,
             orientation=raw_orientation or ("upright" if correct_orientation else "other"),
             depicted_item=depicted_item,
         )

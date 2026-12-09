@@ -461,6 +461,7 @@ class VLJudgeTests(unittest.TestCase):
                     "match": True,
                     "text": False,
                     "single": True,
+                    "people": False,
                     "top_at": "top",
                     "orient": "upright",
                     "upright": True,
@@ -468,6 +469,36 @@ class VLJudgeTests(unittest.TestCase):
                     "clean_bg": True,
                     "score": 9,
                     "reason": "clean upright shot",
+                },
+                {
+                    "item": "woman holding dildo",
+                    "lookalike": False,
+                    "match": True,
+                    "text": False,
+                    "single": True,
+                    "people": True,
+                    "top_at": "top",
+                    "orient": "upright",
+                    "upright": True,
+                    "clear": True,
+                    "clean_bg": True,
+                    "score": 9,
+                    "reason": "person holding item",
+                },
+                {
+                    "item": "woman holding dildo",
+                    "lookalike": False,
+                    "match": True,
+                    "text": False,
+                    "single": True,
+                    "people": True,
+                    "top_at": "top",
+                    "orient": "upright",
+                    "upright": True,
+                    "clear": True,
+                    "clean_bg": True,
+                    "score": 9,
+                    "reason": "person holding item",
                 },
             ]
         )
@@ -536,6 +567,17 @@ class VLJudgeTests(unittest.TestCase):
             compact_ok = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="dildo", subject_spec=spec)
             self.assertTrue(compact_ok.accepted)
             self.assertEqual(compact_ok.depicted_item, "silicone dildo")
+
+            with_person_rejected = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="dildo", subject_spec=spec)
+            self.assertFalse(with_person_rejected.accepted)
+            self.assertTrue(with_person_rejected.has_people)
+            self.assertIn("people-present", cli._format_reject_flags(with_person_rejected))
+
+            with_person_allowed = judge.evaluate(
+                "ZmFrZQ==", "image/jpeg", subject="dildo", subject_spec=spec, allow_people=True
+            )
+            self.assertTrue(with_person_allowed.accepted)
+            self.assertFalse(with_person_allowed.has_people)
 
             refused = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="refuse-case", subject_spec=spec)
             self.assertFalse(refused.accepted)
