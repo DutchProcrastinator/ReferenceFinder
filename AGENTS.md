@@ -20,8 +20,8 @@ Before concluding any task or when asked for a handoff:
 - **Runtime & Environment:** Fedora Linux 45, Python `>=3.10` (host: Python 3.15.2), AMD Radeon RX 7900 XTX (`gfx1100`, 24 GB VRAM).
 - **Dependencies:** `ddgs>=7.0.0`, `httpx>=0.27.0`, `pillow>=10.0.0` (standard library `argparse`, `unittest`, `json`, `hashlib`, `pathlib`).
 - **Local AI Backend:** OpenAI-compatible local server (default: Ollama at `http://localhost:11434/v1`; supports `llama-server` / LM Studio via `--api-base`).
-  - Default VL judge model: `huihui_ai/qwen3-vl-abliterated:8b-instruct` (auto-selected/auto-pulled via Ollama `/api/pull` unless `--no-pull` or `--model`).
-  - Default upfront small describer model: `huihui_ai/qwen3-abliterated:1.7b` (runs once to generate `SubjectSpec`, then unloads via Ollama `keep_alive: 0`; disable with `--no-describe`).
+  - Default VL judge model: `huihui_ai/qwen3-vl-abliterated:8b-instruct` (strict default on Ollama when `--model` is omitted; auto-pulled via `/api/pull` unless `--no-pull`).
+  - Default upfront small describer model: `huihui_ai/qwen3-abliterated:1.7b` (strict default on Ollama when `--desc-model` is omitted; runs once to generate `SubjectSpec`, then unloads via Ollama `keep_alive: 0`; disable with `--no-describe`).
 
 ## Coding Standards & Conventions
 - **Local-only guarantee:** Never introduce cloud AI SDKs or remote inference endpoints.

@@ -156,10 +156,6 @@ class LocalVLJudge:
 
             tags = list_ollama_tags(self._client, self.api_base)
             if tags is not None:
-                picked = pick_vision_model(tags, allow_non_vision_fallback=False)
-                if picked:
-                    self.model = picked
-                    return picked
                 self.model = DEFAULT_VL_MODEL
                 ensure_model_available(
                     self._client,

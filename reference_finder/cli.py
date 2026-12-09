@@ -135,8 +135,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         default=os.environ.get("REFFINDER_MODEL"),
         help=(
-            f"Local VLM model ID (default: installed vision model, or auto-pull "
-            f"{DEFAULT_VL_MODEL} on Ollama)."
+            f"Local VLM model ID (default on Ollama: {DEFAULT_VL_MODEL}, auto-pulled if missing)."
         ),
     )
     parser.add_argument(
@@ -144,7 +143,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("REFFINDER_DESC_MODEL"),
         help=(
             f"Small local model ID used once to describe the subject and then unloaded "
-            f"(default: installed small model, or auto-pull {DEFAULT_DESC_MODEL} on Ollama)."
+            f"(default on Ollama: {DEFAULT_DESC_MODEL}, auto-pulled if missing)."
         ),
     )
     parser.add_argument(

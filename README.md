@@ -14,7 +14,7 @@ curl -fsSL https://ollama.com/install.sh | sh
 ollama serve
 ```
 
-If `--model` / `--desc-model` are omitted and no matching models are installed in Ollama yet, ReferenceFinder automatically pulls:
+When `--model` / `--desc-model` are omitted on Ollama, ReferenceFinder always uses these exact abliterated defaults (auto-pulling them once if missing, rather than picking unrelated censored models that may already be installed):
 - **Small describer model:** `huihui_ai/qwen3-abliterated:1.7b` (runs once at startup to describe the subject, orientation rule, and extra search queries, then unloads via `keep_alive: 0`)
 - **VL judge model:** `huihui_ai/qwen3-vl-abliterated:8b-instruct` (abliterated so explicit/adult references are judged objectively without safety refusals)
 

@@ -191,8 +191,9 @@ class DownloaderTests(unittest.TestCase):
 
 
 class DescriberTests(unittest.TestCase):
-    def test_describer_picks_small_model_generates_spec_and_unloads(self) -> None:
+    def test_describer_picks_strict_default_pulls_generates_spec_and_unloads(self) -> None:
         unload_calls: list[dict[str, object]] = []
+        pull_calls: list[dict[str, object]] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
             if request.url.path == "/api/tags":
@@ -205,21 +206,14 @@ class DescriberTests(unittest.TestCase):
                         ]
                     },
                 )
-            if request.url.path == "/v1/models":
-                return httpx.Response(
-                    200,
-                    json={
-                        "data": [
-                            {"id": "huihui_ai/qwen3-vl-abliterated:8b-instruct"},
-                            {"id": "qwen3:1.7b"},
-                        ]
-                    },
-                )
+            if request.url.path == "/api/pull":
+                pull_calls.append(json.loads(request.content.decode("utf-8")))
+                return httpx.Response(200, text=json.dumps({"status": "success"}) + "\n")
             if request.url.path == "/api/generate":
                 unload_calls.append(json.loads(request.content.decode("utf-8")))
                 return httpx.Response(200, json={"done": True})
             body = json.loads(request.content.decode("utf-8"))
-            self.assertEqual(body["model"], "qwen3:1.7b")
+            self.assertEqual(body["model"], llm_utils.DEFAULT_DESC_MODEL)
             return httpx.Response(
                 200,
                 json={
@@ -247,11 +241,12 @@ class DescriberTests(unittest.TestCase):
             vl_model="huihui_ai/qwen3-vl-abliterated:8b-instruct",
             client=client,
         )
-        self.assertEqual(spec.used_model, "qwen3:1.7b")
+        self.assertEqual(spec.used_model, llm_utils.DEFAULT_DESC_MODEL)
+        self.assertEqual(pull_calls, [{"model": llm_utils.DEFAULT_DESC_MODEL, "stream": True}])
         self.assertTrue(spec.unloaded)
         self.assertIn("rounded tip", spec.visual_description)
         self.assertEqual(spec.orientation_rule, "Tip at top edge, base at bottom edge.")
-        self.assertEqual(unload_calls, [{"model": "qwen3:1.7b", "keep_alive": 0}])
+        self.assertEqual(unload_calls, [{"model": llm_utils.DEFAULT_DESC_MODEL, "keep_alive": 0}])
 
     def test_describer_falls_back_to_vl_model_on_small_model_refusal(self) -> None:
         tried_models: list[str] = []
@@ -421,6 +416,34 @@ class VLJudgeTests(unittest.TestCase):
             refused = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="refuse-case", subject_spec=spec)
             self.assertFalse(refused.accepted)
             self.assertTrue(refused.refused)
+
+    def test_resolve_model_enforces_strict_default_even_with_other_vision_models(self) -> None:
+        pull_calls: list[dict[str, object]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/tags":
+                return httpx.Response(
+                    200,
+                    json={"models": [{"name": "gemma3:4b"}, {"name": "llava:7b"}]},
+                )
+            if request.url.path == "/api/pull":
+                pull_calls.append(json.loads(request.content.decode("utf-8")))
+                return httpx.Response(200, text=json.dumps({"status": "success"}) + "\n")
+            return httpx.Response(404)
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        with vl_judge.LocalVLJudge(
+            api_base="http://localhost:11434/v1", auto_pull=False, client=client
+        ) as strict_no_pull:
+            with self.assertRaises(vl_judge.VLMConnectionError):
+                strict_no_pull.resolve_model()
+
+        with vl_judge.LocalVLJudge(
+            api_base="http://localhost:11434/v1", auto_pull=True, client=client
+        ) as strict_pull:
+            resolved = strict_pull.resolve_model()
+            self.assertEqual(resolved, llm_utils.DEFAULT_VL_MODEL)
+        self.assertEqual(pull_calls, [{"model": llm_utils.DEFAULT_VL_MODEL, "stream": True}])
 
 
 class CLITests(unittest.TestCase):

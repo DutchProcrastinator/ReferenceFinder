@@ -113,13 +113,8 @@ def generate_subject_spec(
         else:
             tags = list_ollama_tags(http, base)
             if tags is not None:
-                chosen_model = pick_small_describer_model(tags, vl_model=vl_model)
-                if not chosen_model:
-                    if auto_pull:
-                        chosen_model = DEFAULT_DESC_MODEL
-                        ensure_model_available(http, base, chosen_model, auto_pull=True)
-                    else:
-                        chosen_model = vl_model
+                chosen_model = DEFAULT_DESC_MODEL
+                ensure_model_available(http, base, chosen_model, auto_pull=auto_pull)
             else:
                 model_ids = list_server_models(http, base, api_key)
                 chosen_model = (
