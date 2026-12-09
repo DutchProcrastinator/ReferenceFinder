@@ -107,9 +107,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override expected orientation rule (default: upright with top/tip at top, base at bottom).",
     )
     parser.add_argument(
+        "-d",
         "--description",
         default=None,
-        help="Manual visual description of the subject (skips small describer model call).",
+        help=(
+            "Describe/clarify what the query means (e.g. 'lots of cum on face, porn') — "
+            "used to steer both search queries and VLM filtering while keeping the folder named after query."
+        ),
     )
     parser.add_argument(
         "--exclude",
@@ -252,6 +256,40 @@ def _format_reject_flags(verdict: VLVerdict) -> str:
     if not flags:
         flags.append(f"low-score:{verdict.score}/10")
     return ", ".join(flags)
+
+
+def _build_search_queries(
+    query: str,
+    *,
+    search_query_override: str | None,
+    user_description: str | None,
+    subject_spec: SubjectSpec,
+    strict_no_bg: bool,
+) -> tuple[str, list[str]]:
+    """Return ``(primary_search_term, extra_queries)`` for the search engine."""
+    if search_query_override:
+        return search_query_override, []
+
+    if user_description and user_description.strip():
+        clean_desc = re.sub(r"\s+", " ", re.sub(r"[,;]+", " ", user_description)).strip()
+        combined = f"{query.strip()} {clean_desc}".strip()
+        ordered: list[str] = []
+        for candidate in [*subject_spec.search_queries, combined]:
+            cleaned = candidate.strip()
+            if cleaned and cleaned.lower() != query.strip().lower() and cleaned not in ordered:
+                ordered.append(cleaned)
+        if not ordered:
+            ordered.append(combined)
+        primary, extras = ordered[0], ordered[1:]
+    else:
+        primary = query
+        extras = list(subject_spec.search_queries)
+
+    if strict_no_bg:
+        for q in (f"{primary} white background", f"{primary} isolated"):
+            if q not in extras:
+                extras.append(q)
+    return primary, extras
 
 
 def _clean_existing_folder(
@@ -408,12 +446,16 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
     needed = args.count - existing_count
     next_idx = next_image_index(target_dir)
-    search_term = args.search_query or args.query
-    extra_queries = [] if args.search_query else list(subject_spec.search_queries)
-    if args.no_bg and not args.search_query:
-        for q in (f"{search_term} white background", f"{search_term} isolated"):
-            if q not in extra_queries:
-                extra_queries.append(q)
+    search_term, extra_queries = _build_search_queries(
+        args.query,
+        search_query_override=args.search_query,
+        user_description=args.description,
+        subject_spec=subject_spec,
+        strict_no_bg=args.no_bg,
+    )
+    if args.description and not args.search_query:
+        preview_terms = [search_term, *extra_queries[:3]]
+        print(f"  Search:      {', '.join(preview_terms)}")
 
     if judge is not None:
         if args.workers is not None:

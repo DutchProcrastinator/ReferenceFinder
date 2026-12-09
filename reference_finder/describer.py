@@ -47,14 +47,27 @@ class SubjectSpec:
     used_fallback: bool = False
 
 
-def build_describer_prompt(query: str, *, force_scene: bool = False) -> str:
+def build_describer_prompt(
+    query: str,
+    *,
+    force_scene: bool = False,
+    user_description: str | None = None,
+) -> str:
     """Create the prompt asking a local LLM what ``query`` looks like visually."""
-    mode_hint = (
-        "NOTE: The user explicitly marked this as a person/scene query — set subject_type to "
-        "'person_or_scene' and allow_people to true.\n"
-        if force_scene
-        else ""
-    )
+    hints: list[str] = []
+    if user_description and user_description.strip():
+        hints.append(
+            f"USER DESCRIPTION / CLARIFICATION: {user_description.strip()!r}.\n"
+            f"You MUST interpret {query!r} strictly according to this user description (NOT other meanings "
+            "of the word), exclude unrelated meanings in exclude_lookalikes, and make EVERY query in "
+            "search_queries explicitly reflect this clarified meaning so search engines return matching results."
+        )
+    if force_scene:
+        hints.append(
+            "NOTE: The user explicitly marked this as a person/scene query — set subject_type to "
+            "'person_or_scene' and allow_people to true."
+        )
+    mode_hint = ("\n".join(hints) + "\n\n") if hints else ""
     return (
         f"You are preparing an objective visual verification specification for an image search "
         f"for the exact subject: {query!r}.\n"
@@ -72,7 +85,7 @@ def build_describer_prompt(query: str, *, force_scene: bool = False) -> str:
         '  "require_single_item": true for a single object or solo portrait, false if multiple people/participants are normal,\n'
         '  "allow_people": false for \'object\', true for \'person_or_scene\',\n'
         '  "orientation_rule": "For \'object\': which part must be near TOP edge vs BOTTOM edge (upright, not sideways/upside down). For \'person_or_scene\': the photograph must be right-side up (not rotated sideways or upside down).",\n'
-        '  "search_queries": ["3 to 5 clean search query variations for this exact subject. For \'object\' use studio/product terms (e.g. \'<subject> isolated\', \'<subject> white background\', \'<subject> studio photo\'). For \'person_or_scene\' use natural photographic terms (NEVER add \'white background\', \'isolated\', or \'product shot\')"]\n'
+        '  "search_queries": ["3 to 5 clean search query variations for this exact subject (if USER DESCRIPTION was provided, include its key disambiguating words in every query). For \'object\' use studio/product terms (e.g. \'<subject> isolated\', \'<subject> white background\', \'<subject> studio photo\'). For \'person_or_scene\' use natural photographic terms (NEVER add \'white background\', \'isolated\', or \'product shot\')"]\n'
         "}"
     )
 
@@ -90,21 +103,27 @@ def fallback_subject_spec(
     """Build a deterministic fallback specification when no describer model is used."""
     resolved_type = subject_type or ("person_or_scene" if allow_people else "object")
     is_scene = resolved_type == "person_or_scene" or allow_people
-    desc = description_override or (
+    user_desc = (description_override or "").strip()
+    desc = user_desc or (
         f"A clear, unobstructed real photograph depicting {query!r}."
         if is_scene
         else f"A clear, unobstructed visual reference photograph depicting {query!r} as the sole main subject."
     )
     default_orient = DEFAULT_SCENE_ORIENTATION_RULE if is_scene else DEFAULT_ORIENTATION_RULE
+    search_seed = f"{query} {user_desc}".strip() if user_desc else query
     default_queries = (
-        [f"{query} photo", f"{query} real", f"{query} closeup", f"{query} hd"]
+        [search_seed, f"{search_seed} photo", f"{search_seed} real", f"{search_seed} hd"]
         if is_scene
-        else [
-            f"{query} isolated",
-            f"{query} white background",
-            f"single {query}",
-            f"{query} studio photo",
-        ]
+        else (
+            [search_seed, f"{search_seed} isolated", f"{search_seed} studio photo"]
+            if user_desc
+            else [
+                f"{query} isolated",
+                f"{query} white background",
+                f"single {query}",
+                f"{query} studio photo",
+            ]
+        )
     )
     return SubjectSpec(
         query=query,
@@ -135,17 +154,12 @@ def generate_subject_spec(
     timeout: float = 60.0,
     client: httpx.Client | None = None,
 ) -> SubjectSpec:
-    """Call a local model to describe ``query``, then unload it if separate from ``vl_model``."""
-    if description_override:
-        return fallback_subject_spec(
-            query,
-            orientation_override=orientation_override,
-            description_override=description_override,
-            exclude_override=exclude_override,
-            require_single_item=True if require_single_override is None else require_single_override,
-            allow_people=False if allow_people_override is None else allow_people_override,
-        )
+    """Call a local model to describe ``query``, then unload it if separate from ``vl_model``.
 
+    When ``description_override`` is provided, it is fed into the describer as the
+    authoritative meaning/clarification so subject_type, exclusions, and search queries
+    all reflect the user's intent (use ``--no-describe`` to bypass the describer call).
+    """
     owns_client = client is None
     http = client or httpx.Client(timeout=timeout)
     base = api_base.rstrip("/")
@@ -203,6 +217,7 @@ def generate_subject_spec(
                                 "content": build_describer_prompt(
                                     query,
                                     force_scene=bool(allow_people_override),
+                                    user_description=description_override,
                                 ),
                             }
                         ],
@@ -229,6 +244,7 @@ def generate_subject_spec(
                 spec = fallback_subject_spec(
                     query,
                     orientation_override=orientation_override,
+                    description_override=description_override,
                     exclude_override=exclude_override,
                     require_single_item=(
                         True if require_single_override is None else require_single_override
@@ -274,7 +290,11 @@ def generate_subject_spec(
                 else bool(parsed.get("require_single_item", not is_scene))
             )
 
-            fallback = fallback_subject_spec(query, allow_people=allow_people_flag)
+            fallback = fallback_subject_spec(
+                query,
+                description_override=description_override,
+                allow_people=allow_people_flag,
+            )
             return SubjectSpec(
                 query=query,
                 visual_description=visual_desc or fallback.visual_description,
@@ -291,6 +311,7 @@ def generate_subject_spec(
         return fallback_subject_spec(
             query,
             orientation_override=orientation_override,
+            description_override=description_override,
             exclude_override=exclude_override,
             allow_people=False if allow_people_override is None else allow_people_override,
         )

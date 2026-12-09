@@ -44,6 +44,9 @@ python3 ref_finder.py "dildo" -n 20 --no-bg \
 # Re-verify existing images in ./images/dildo/ (deletes failing files) and top back up to 20
 python3 ref_finder.py "dildo" -n 20 --no-bg --clean-existing
 
+# Disambiguate an ambiguous query -> still saves into ./images/facial/ while searching & judging with the clarified meaning
+python3 ref_finder.py "facial" -d "lots of cum on face, porn" -n 20
+
 # Multi-person/scene query (auto-detects person/scene mode, or force with --scene)
 python3 ref_finder.py "bukkake" -n 20 --scene
 ```
@@ -61,7 +64,8 @@ python3 -m unittest discover -s tests -v
 - `--allow-people`: Allow people, hands, or body parts in frame (automatically rejected by default for object-only queries).
 - `--scene`: Force `person_or_scene` mode (allows people and multiple subjects, uses natural photo queries instead of white-background product queries; also auto-detected for human/action queries).
 - `--orientation`: Override expected upright orientation rule (default: top/tip at top, base/bottom at bottom).
-- `--desc-model` / `--no-describe` / `--description`: Use a separate describer model (auto-unloaded after describing), disable the upfront description step, or supply a manual description (by default, the active VL model generates it).
+- `-d, --description`: Clarify what an ambiguous query means (e.g. `-d "lots of cum on face, porn"`); feeds into the describer to steer **both** search queries (skipping the bare ambiguous term) and VLM judging while keeping the folder named after `query`.
+- `--desc-model` / `--no-describe`: Use a separate describer model (auto-unloaded after describing) or disable the upfront description step (by default, the active VL model generates it).
 - `--exclude`: Add extra lookalikes or unwanted variants to reject (supplements the describer's automatic lookalike exclusions, e.g. `--exclude "vibrators, buttons, cords"`).
 - `--no-pull`: Disable automatic Ollama model pulling.
 - `--no-auto-start`: Disable automatic startup of local `ollama serve` when not already running.

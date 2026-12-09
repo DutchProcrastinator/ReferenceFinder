@@ -383,6 +383,9 @@ class DescriberTests(unittest.TestCase):
         obj_prompt = vl_judge.build_judge_prompt("dildo", subject_spec=obj_fallback)
         self.assertIn('"people":false', obj_prompt)
         self.assertIn('"top_at"', obj_prompt)
+        self.assertIn("vibration wave arcs", obj_prompt)
+        self.assertIn("completely still", obj_prompt)
+        self.assertIn("lifestyle scenery", obj_prompt)
 
 
 class VLJudgeTests(unittest.TestCase):
@@ -657,6 +660,34 @@ class CLITests(unittest.TestCase):
     def test_default_out_dir_is_images(self) -> None:
         args = cli.build_parser().parse_args(["coffee mug"])
         self.assertEqual(args.out_dir, Path("images"))
+
+    def test_description_steers_search_queries_and_skips_bare_ambiguous_term(self) -> None:
+        args = cli.build_parser().parse_args(["facial", "-d", "lots of cum on face, porn"])
+        self.assertEqual(args.description, "lots of cum on face, porn")
+        self.assertEqual(cli.slugify_folder_name(args.query), "facial")
+
+        spec = describer.SubjectSpec(
+            query="facial",
+            visual_description="Explicit adult facial photograph with cum on face.",
+            exclude_lookalikes="Reject spa/skincare facials and beauty masks.",
+            subject_type="person_or_scene",
+            allow_people=True,
+            search_queries=["facial", "facial cumshot porn", "cum on face porn"],
+        )
+        primary, extras = cli._build_search_queries(
+            args.query,
+            search_query_override=None,
+            user_description=args.description,
+            subject_spec=spec,
+            strict_no_bg=False,
+        )
+        self.assertEqual(primary, "facial cumshot porn")
+        self.assertNotIn("facial", [primary, *extras])
+        self.assertIn("cum on face porn", extras)
+        self.assertIn("facial lots of cum on face porn", extras)
+
+        prompt = describer.build_describer_prompt("facial", user_description=args.description)
+        self.assertIn("lots of cum on face, porn", prompt)
 
     def test_end_to_end_clean_existing_and_collect_target(self) -> None:
         img_existing_bad_text = make_png_bytes(500, 500, pattern=3)
