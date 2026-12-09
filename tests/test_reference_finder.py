@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from io import BytesIO
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import tempfile
@@ -447,6 +448,10 @@ class VLJudgeTests(unittest.TestCase):
 
 
 class CLITests(unittest.TestCase):
+    def test_slugify_folder_name_replaces_spaces_with_underscores(self) -> None:
+        self.assertEqual(cli.slugify_folder_name("coffee mug"), "coffee_mug")
+        self.assertEqual(cli.slugify_folder_name("Red  Coffee-Mug!"), "red_coffee_mug")
+
     def test_end_to_end_clean_existing_and_collect_target(self) -> None:
         img_existing_bad_text = make_png_bytes(500, 500, pattern=3)
         img_good_1 = make_png_bytes(500, 500, pattern=0)
@@ -465,13 +470,14 @@ class CLITests(unittest.TestCase):
             return httpx.Response(200, headers={"content-type": "image/png"}, content=content)
 
         candidates = [
+            search.ImageCandidate(url="https://example.com/missing.png"),
             search.ImageCandidate(url="https://example.com/good1.png"),
             search.ImageCandidate(url="https://example.com/bad_two.png"),
             search.ImageCandidate(url="https://example.com/good2.png"),
         ]
 
         # 1st call cleans existing file (has_text=True -> deleted),
-        # next 3 calls inspect the 3 streamed search candidates.
+        # next 3 calls inspect the 3 valid streamed search candidates.
         eval_results = iter(
             [
                 vl_judge.VLVerdict(False, True, True, True, True, True, True, 9, "text overlay"),
@@ -497,7 +503,9 @@ class CLITests(unittest.TestCase):
             old_bad = target / "001_oldbad.png"
             old_bad.write_bytes(img_existing_bad_text)
 
+            buf = StringIO()
             with (
+                redirect_stdout(buf),
                 patch("reference_finder.cli.iter_search_images", return_value=iter(candidates)),
                 patch(
                     "reference_finder.cli.httpx.Client",
@@ -509,11 +517,51 @@ class CLITests(unittest.TestCase):
             ):
                 rc = cli.main(["dildo", "-n", "2", "-o", str(out_root), "--clean-existing", "--save-report"])
 
+            output = buf.getvalue()
             self.assertEqual(rc, 0)
             self.assertFalse(old_bad.exists())
             saved_pngs = sorted(p.name for p in target.glob("*.png"))
             self.assertEqual(len(saved_pngs), 2)
             self.assertTrue((target / "_report.json").exists())
+            # Default output stays concise: no SKIP/REJECT/CLEAN noise, only saved items & summary.
+            self.assertIn("Saved (1/2)", output)
+            self.assertIn("1 skipped, 1 rejected", output)
+            self.assertNotIn("SKIP", output)
+            self.assertNotIn("REJECT", output)
+            self.assertNotIn("CLEAN", output)
+
+            # Verbose mode prints detailed per-candidate SKIP/REJECT/CLEAN lines.
+            verbose_target = out_root / "dildo_v"
+            verbose_target.mkdir(parents=True)
+            (verbose_target / "001_oldbad.png").write_bytes(img_existing_bad_text)
+            eval_results_v = iter(
+                [
+                    vl_judge.VLVerdict(False, True, True, True, True, True, True, 9, "text overlay"),
+                    vl_judge.VLVerdict(True, True, False, True, True, True, True, 9, "clean single upright"),
+                    vl_judge.VLVerdict(False, True, False, False, True, True, True, 8, "two items shown"),
+                    vl_judge.VLVerdict(True, True, False, True, True, True, True, 8, "sharp upright"),
+                ]
+            )
+            buf_v = StringIO()
+            with (
+                redirect_stdout(buf_v),
+                patch("reference_finder.cli.iter_search_images", return_value=iter(candidates)),
+                patch(
+                    "reference_finder.cli.httpx.Client",
+                    return_value=httpx.Client(transport=httpx.MockTransport(dl_handler)),
+                ),
+                patch("reference_finder.cli.LocalVLJudge.resolve_model", return_value="qwen3-vl-abliterated"),
+                patch("reference_finder.cli.generate_subject_spec", return_value=spec),
+                patch("reference_finder.cli.LocalVLJudge.evaluate", side_effect=lambda *a, **kw: next(eval_results_v)),
+            ):
+                rc_v = cli.main(
+                    ["dildo", "-n", "2", "-o", str(out_root), "--folder", "dildo_v", "--clean-existing", "--verbose"]
+                )
+            output_v = buf_v.getvalue()
+            self.assertEqual(rc_v, 0)
+            self.assertIn("CLEAN", output_v)
+            self.assertIn("SKIP", output_v)
+            self.assertIn("REJECT", output_v)
 
 
 class LLMUtilsTests(unittest.TestCase):

@@ -65,6 +65,7 @@ python3 -m unittest discover -s tests -v
 - `--min-score` / `--min-size`: Minimum VLM score `1–10` (default: `7`) and minimum short-side pixels (default: `400`).
 - `--safesearch`: `off` (default), `moderate`, or `on`.
 - `--save-report`: Write `_report.json` with accepted, rejected, and skipped candidate URLs.
+- `-v, --verbose`: Show detailed per-candidate `SKIP`, `REJECT`, and `CLEAN` logs (hidden by default so only saved images and summaries print).
 
 ## Architecture Map
 

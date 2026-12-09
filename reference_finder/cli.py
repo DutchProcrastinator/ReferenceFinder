@@ -181,6 +181,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Write a _report.json log inside the output folder with accepted/rejected URLs.",
     )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Show detailed per-candidate SKIP, REJECT, and CLEAN logs.",
+    )
     return parser
 
 
@@ -221,7 +227,8 @@ def _clean_existing_folder(
         except Exception:
             path.unlink(missing_ok=True)
             removed += 1
-            print(f"  CLEAN  Removed unreadable image: {path.name}")
+            if args.verbose:
+                print(f"  CLEAN  Removed unreadable image: {path.name}")
             continue
 
         verdict = judge.evaluate(
@@ -238,7 +245,8 @@ def _clean_existing_folder(
         if not verdict.accepted:
             path.unlink(missing_ok=True)
             removed += 1
-            print(f"  CLEAN  Removed {path.name} ({_format_reject_flags(verdict)}) - {verdict.reason}")
+            if args.verbose:
+                print(f"  CLEAN  Removed {path.name} ({_format_reject_flags(verdict)}) - {verdict.reason}")
     return removed
 
 
@@ -344,6 +352,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
     )
 
     saved = 0
+    skipped = 0
+    rejected = 0
     inspected = 0
     refusal_streak = 0
     report_entries: list[dict[str, object]] = []
@@ -371,7 +381,9 @@ def run_pipeline(args: argparse.Namespace) -> int:
                     seen_dhashes=seen_dhashes,
                 )
                 if img is None:
-                    print(f"  [{pos}] SKIP   ({skip_reason}) {cand.url}")
+                    skipped += 1
+                    if args.verbose:
+                        print(f"  [{pos}] SKIP   ({skip_reason}) {cand.url}")
                     if args.save_report:
                         report_entries.append(
                             {"url": cand.url, "status": "skipped", "reason": skip_reason}
@@ -410,10 +422,12 @@ def run_pipeline(args: argparse.Namespace) -> int:
                         refusal_streak = 0
 
                     if not verdict.accepted:
+                        rejected += 1
                         flags = _format_reject_flags(verdict)
-                        print(
-                            f"  [{pos}] REJECT ({flags}, score={verdict.score}/10) - {verdict.reason}"
-                        )
+                        if args.verbose:
+                            print(
+                                f"  [{pos}] REJECT ({flags}, score={verdict.score}/10) - {verdict.reason}"
+                            )
                         if args.save_report:
                             report_entries.append(
                                 {
@@ -439,8 +453,9 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 saved += 1
 
                 total_now = existing_count + saved
+                prefix = f"[{pos}] " if args.verbose else ""
                 print(
-                    f"  [{pos}] KEEP   ({total_now}/{args.count}) "
+                    f"  {prefix}Saved ({total_now}/{args.count}) "
                     f"{filename} [{img.width}x{img.height}] ({verdict_info})"
                 )
                 if args.save_report:
@@ -472,7 +487,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
         return 1
 
     print(
-        f"\nDone: inspected {inspected} candidate(s), saved {saved} new image(s). "
+        f"\nDone: saved {saved} new image(s) "
+        f"(checked {inspected}: {skipped} skipped, {rejected} rejected). "
         f"{target_dir}/ now has {total_final}/{args.count} images."
     )
     if total_final < args.count:
