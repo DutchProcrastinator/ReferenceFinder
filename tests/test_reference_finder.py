@@ -378,6 +378,8 @@ class DescriberTests(unittest.TestCase):
         scene_prompt = vl_judge.build_judge_prompt("bukkake", subject_spec=fallback)
         self.assertNotIn('"people":false', scene_prompt)
         self.assertNotIn('"top_at"', scene_prompt)
+        self.assertIn("glasses", scene_prompt)
+        self.assertIn("cropped", scene_prompt)
 
         obj_fallback = describer.fallback_subject_spec("dildo")
         obj_prompt = vl_judge.build_judge_prompt("dildo", subject_spec=obj_fallback)
@@ -535,6 +537,21 @@ class VLJudgeTests(unittest.TestCase):
                     "score": 9,
                     "reason": "graphic vibration lines added",
                 },
+                {
+                    "item": "woman face no cum",
+                    "lookalike": False,
+                    "match": True,
+                    "desc_match": False,
+                    "text": False,
+                    "effects": False,
+                    "single": True,
+                    "orient": "upright",
+                    "upright": True,
+                    "clear": True,
+                    "clean_bg": True,
+                    "score": 8,
+                    "reason": "no cum visible on face",
+                },
             ]
         )
 
@@ -618,6 +635,19 @@ class VLJudgeTests(unittest.TestCase):
             self.assertFalse(with_effects.accepted)
             self.assertTrue(with_effects.has_effects)
             self.assertIn("motion-or-effects", cli._format_reject_flags(with_effects))
+
+            desc_spec = describer.SubjectSpec(
+                query="facial",
+                visual_description="Face with cum.",
+                user_description="lots of cum on face, porn",
+                orientation_rule="Rounded tip at top, base at bottom.",
+                subject_type="person_or_scene",
+                allow_people=True,
+            )
+            desc_fail = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="facial", subject_spec=desc_spec)
+            self.assertFalse(desc_fail.accepted)
+            self.assertFalse(desc_fail.matches_description)
+            self.assertIn("desc-mismatch", cli._format_reject_flags(desc_fail))
 
             refused = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="refuse-case", subject_spec=spec)
             self.assertFalse(refused.accepted)

@@ -43,6 +43,7 @@ class VLVerdict:
     refused: bool = False
     raw_text: str = ""
     is_excluded_lookalike: bool = False
+    matches_description: bool = True
     has_people: bool = False
     has_effects: bool = False
     orientation: str = "upright"
@@ -64,6 +65,11 @@ def build_judge_prompt(
         subject_spec.visual_description
         if subject_spec and subject_spec.visual_description
         else f"A clear visual reference of {subject!r}."
+    )
+    user_desc = (
+        subject_spec.user_description.strip()
+        if subject_spec and subject_spec.user_description
+        else ""
     )
     excl_text = (
         subject_spec.exclude_lookalikes.strip()
@@ -132,6 +138,11 @@ def build_judge_prompt(
             f"upright=true ONLY if {orient_text}"
         )
         orient_json = '"orient":"upright","upright":true'
+        clear_rule = (
+            "6. clear: true ONLY if sharp, well-lit, the entire main subject/face is completely inside the frame, "
+            "and completely unobstructed (false if the face or subject is cropped/cut off/incomplete, turned away, "
+            "or obstructed by glasses, sunglasses, hands, hair, censor bars, or objects covering features)."
+        )
     else:
         orient_rule_line = (
             f"5. top_at, orient & upright: Locate expected top/tip ('top'|'bottom'|'left'|'right'|'unclear') "
@@ -140,6 +151,25 @@ def build_judge_prompt(
             f"upright=true ONLY if {orient_text}"
         )
         orient_json = '"top_at":"top","orient":"upright","upright":true'
+        clear_rule = (
+            "6. clear: true ONLY if sharp, well-lit, the entire object is completely inside the frame, "
+            "and unobstructed (false if any part is cropped/cut off, blocked, or obscured)."
+        )
+    user_desc_header = (
+        f"REQUIRED user description (MUST ALL be clearly visible): {user_desc}\n"
+        if user_desc
+        else ""
+    )
+    match_rule = (
+        f"1. item, match & desc_match: Name what is ACTUALLY visible in 2-5 words. "
+        f"match=true ONLY if strictly {subject!r}. "
+        f"desc_match=true ONLY if EVERY detail of {user_desc!r} is clearly and unmistakably visible "
+        "(false if a requested element is missing, faint, barely visible, or only weaker moisture/sweat droplets)."
+        if user_desc
+        else f"1. item & match: Name what is ACTUALLY visible in 2-5 words. match=true ONLY if strictly {subject!r} "
+        "matching the expected appearance above."
+    )
+    desc_match_json = ',"desc_match":true' if user_desc else ""
     excl_header = f"Exclude lookalikes (MUST REJECT): {excl_text}\n" if excl_text else ""
     excl_rule = (
         f"2. lookalike: true if image depicts an excluded variant/cousin item or forbidden feature ({excl_text})."
@@ -150,18 +180,19 @@ def build_judge_prompt(
 
     return (
         f"Strict reference curator for EXACT subject: {subject!r}.\n"
+        f"{user_desc_header}"
         f"Appearance: {spec_desc}\n"
         f"{excl_header}\n"
-        "Inspect the image carefully. Identify what is shown and its orientation first, then judge:\n"
-        f"1. item & match: Name what is shown in 2-5 words. match=true ONLY if strictly {subject!r}.\n"
+        "Inspect the image carefully. Identify what is actually visible and its orientation first, then judge:\n"
+        f"{match_rule}\n"
         f"{excl_rule}\n"
         "3. text: true if ANY text, letters, logos with text, captions, measurements, watermarks, URLs, or UI appear.\n"
         f"{single_rule}\n"
         f"{orient_rule_line}\n"
-        "6. clear: true if sharp, well-lit, unobstructed, and uncropped.\n"
+        f"{clear_rule}\n"
         f"{bg_rule}{effects_rule}{people_rule}{extra}\n\n"
         "Return ONLY compact single-line JSON (no markdown, 2-6 word item and reason):\n"
-        f'{{"item":"2-5 words","lookalike":false,"match":true,"text":false,"effects":false,"single":true{people_json},'
+        f'{{"item":"2-5 words","lookalike":false,"match":true{desc_match_json},"text":false,"effects":false,"single":true{people_json},'
         f'{orient_json},"clear":true,"clean_bg":true,'
         '"score":8,"reason":"3-6 words"}'
     )
@@ -332,6 +363,7 @@ class LocalVLJudge:
                 raw_text=raw_text,
             )
 
+        has_user_desc = bool(subject_spec and subject_spec.user_description.strip())
         depicted_item = str(parsed.get("item") or parsed.get("depicted_item") or "").strip()
         is_excluded_lookalike = _as_bool(
             parsed.get("lookalike") if "lookalike" in parsed else parsed.get("is_excluded_lookalike"),
@@ -341,6 +373,16 @@ class LocalVLJudge:
             parsed.get("match") if "match" in parsed else parsed.get("matches_subject"),
             default=False,
         )
+        if has_user_desc:
+            matches_description = _as_bool(
+                parsed.get("desc_match") if "desc_match" in parsed else parsed.get("matches_description"),
+                default=False,
+            )
+        else:
+            matches_description = _as_bool(
+                parsed.get("desc_match") if "desc_match" in parsed else parsed.get("matches_description"),
+                default=True,
+            )
         if is_excluded_lookalike:
             matches_subject = False
 
@@ -403,6 +445,7 @@ class LocalVLJudge:
 
         accepted = (
             matches_subject
+            and matches_description
             and not is_excluded_lookalike
             and not has_people
             and not has_effects
@@ -426,6 +469,7 @@ class LocalVLJudge:
             refused=False,
             raw_text=raw_text,
             is_excluded_lookalike=is_excluded_lookalike,
+            matches_description=matches_description,
             has_people=has_people,
             has_effects=has_effects,
             orientation=raw_orientation or ("upright" if correct_orientation else "other"),

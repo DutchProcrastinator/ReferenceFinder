@@ -249,6 +249,8 @@ def _format_reject_flags(verdict: VLVerdict) -> str:
         flags.append("lookalike")
     elif not verdict.matches_subject:
         flags.append("mismatch")
+    if not verdict.matches_description:
+        flags.append("desc-mismatch")
     if not verdict.is_clear:
         flags.append("unclear")
     if not verdict.clean_background:

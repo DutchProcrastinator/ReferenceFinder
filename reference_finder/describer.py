@@ -36,6 +36,7 @@ class SubjectSpec:
 
     query: str
     visual_description: str
+    user_description: str = ""
     orientation_rule: str = DEFAULT_ORIENTATION_RULE
     exclude_lookalikes: str = ""
     subject_type: str = "object"
@@ -128,6 +129,7 @@ def fallback_subject_spec(
     return SubjectSpec(
         query=query,
         visual_description=desc,
+        user_description=user_desc,
         orientation_rule=orientation_override or default_orient,
         exclude_lookalikes=(exclude_override or "").strip(),
         subject_type="person_or_scene" if is_scene else "object",
@@ -298,6 +300,7 @@ def generate_subject_spec(
             return SubjectSpec(
                 query=query,
                 visual_description=visual_desc or fallback.visual_description,
+                user_description=(description_override or "").strip(),
                 orientation_rule=orientation or default_orient,
                 exclude_lookalikes=exclusions,
                 subject_type=subject_type,
