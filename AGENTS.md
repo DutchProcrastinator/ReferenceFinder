@@ -12,7 +12,7 @@ Before concluding any task or when asked for a handoff:
 2. Update `TASKS.md`: refresh **Current Focus**, list the next **1–3 exact steps with file paths**, update **Active Bugs / Blockers**, and prune **Recently Completed** to the **last 5 items**.
 3. Update `README.md` whenever setup, CLI flags, dependencies, or the directory/architecture map changes.
 4. Log any non-obvious technical or architectural choices in `DECISIONS.md` using `[YYYY-MM-DD] Decision — Reason`.
-5. Keep git commits atomic (one logical change per commit; do not mix unrelated refactors with feature/bug fixes).
+5. Keep git commits atomic (one logical change per commit; do not mix unrelated refactors with feature/bug fixes), and after verifying tests pass on any meaningful change, push to `origin/main` without asking.
 
 ## Project Purpose & Tech Stack
 **ReferenceFinder** is a local Python CLI tool that scrapes image search results (with SafeSearch off by default) and curates clean visual reference datasets into `./<query>/` (default target: `20`, configurable via `-n`) using **local-only** LLM/VLM inference. It never calls public/cloud AI APIs because queries may involve explicit/adult reference material.
