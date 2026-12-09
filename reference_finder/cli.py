@@ -22,7 +22,7 @@ from .downloader import (
     load_existing_hashes,
     next_image_index,
 )
-from .llm_utils import DEFAULT_DESC_MODEL, DEFAULT_VL_MODEL, LLMConnectionError
+from .llm_utils import DEFAULT_VL_MODEL, LLMConnectionError
 from .search import SearchBackendError, iter_search_images
 from .vl_judge import LocalVLJudge, VLMConnectionError, VLVerdict
 
@@ -147,8 +147,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--desc-model",
         default=os.environ.get("REFFINDER_DESC_MODEL"),
         help=(
-            f"Small local model ID used once to describe the subject and then unloaded "
-            f"(default on Ollama: {DEFAULT_DESC_MODEL}, auto-pulled if missing)."
+            "Optional separate local model ID used once to describe the subject and then unloaded "
+            "(default: reuse the active VL model)."
         ),
     )
     parser.add_argument(
@@ -317,7 +317,12 @@ def run_pipeline(args: argparse.Namespace) -> int:
             if judge is not None:
                 judge.close()
             return 1
-        if subject_spec.used_model:
+        if subject_spec.used_fallback:
+            print(
+                f"Warning: {subject_spec.used_model or 'describer'} returned unparseable output; "
+                "using fallback specification:"
+            )
+        elif subject_spec.used_model:
             unload_note = " (unloaded)" if subject_spec.unloaded else ""
             print(f"Subject description from {subject_spec.used_model}{unload_note}:")
         else:

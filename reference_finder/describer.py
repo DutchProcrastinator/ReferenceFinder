@@ -14,7 +14,6 @@ from .llm_utils import (
     ensure_ollama_running,
     extract_json_object,
     extract_message_text,
-    is_refusal_response,
     list_ollama_tags,
     list_server_models,
     pick_small_describer_model,
@@ -39,10 +38,11 @@ class SubjectSpec:
     search_queries: list[str] = field(default_factory=list)
     used_model: str | None = None
     unloaded: bool = False
+    used_fallback: bool = False
 
 
 def build_describer_prompt(query: str) -> str:
-    """Create the prompt asking a small LLM what ``query`` looks like visually."""
+    """Create the prompt asking a local LLM what ``query`` looks like visually."""
     return (
         f"You are preparing a strict visual verification specification for an artist/reference image search "
         f"for the exact subject: {query!r}.\n"
@@ -54,7 +54,7 @@ def build_describer_prompt(query: str) -> str:
         '  "exclude_lookalikes": "1 concise sentence listing closely related or commonly confused items/variants and their telltale visual clues that MUST be rejected (e.g., extra attachments, buttons, controls, screens, cords, or different subtype shapes)",\n'
         '  "require_single_item": true if this is normally a single object/item (false only if it inherently requires multiple people/things),\n'
         '  "orientation_rule": "Exact upright placement rule naming which part must be near the TOP edge of the photo and which part must be near the BOTTOM edge (not sideways/horizontal, heavily tilted, or upside down)",\n'
-        '  "search_queries": ["3 to 5 clean image search query variations focused strictly on this exact item without text/collages, e.g. \'<subject> isolated\', \'<subject> white background\', \'<subject> studio photo\'"]\n'
+        '  "search_queries": ["3 to 5 clean image search queries that find pure examples of this exact subject without text/collages (do NOT mention excluded traits or negatives in the queries), e.g. \'<subject> isolated\', \'<subject> white background\', \'<subject> studio photo\'"]\n'
         "}"
     )
 
@@ -120,6 +120,10 @@ def generate_subject_spec(
         chosen_model = desc_model
         if chosen_model:
             ensure_model_available(http, base, chosen_model, auto_pull=auto_pull)
+        elif vl_model:
+            # Reuse the active VL model by default: avoids a second download/VRAM swap and
+            # produces far more reliable orientation rules and lookalike exclusions than a 1.7B model.
+            chosen_model = vl_model
         else:
             tags = list_ollama_tags(http, base)
             if tags is not None:
@@ -129,7 +133,6 @@ def generate_subject_spec(
                 model_ids = list_server_models(http, base, api_key)
                 chosen_model = (
                     pick_small_describer_model(model_ids, vl_model=vl_model)
-                    or vl_model
                     or (model_ids[0] if model_ids else None)
                 )
 
@@ -157,7 +160,8 @@ def generate_subject_spec(
                     json={
                         "model": model_name,
                         "temperature": 0.2,
-                        "max_tokens": 500,
+                        "max_tokens": 800,
+                        "reasoning_effort": "none",
                         "messages": [{"role": "user", "content": build_describer_prompt(query)}],
                     },
                     timeout=timeout,
@@ -171,13 +175,13 @@ def generate_subject_spec(
                     ) from exc
                 continue
             finally:
-                # Unload the small describer model so VRAM is free for the VL checkpoint.
+                # Unload a separate describer model so VRAM is free for the VL checkpoint.
                 if model_name != vl_model:
                     unloaded = unload_ollama_model(http, base, model_name)
 
             parsed = extract_json_object(raw_text)
             if parsed is None:
-                if is_refusal_response(raw_text) and idx < len(models_to_try) - 1:
+                if idx < len(models_to_try) - 1:
                     continue
                 spec = fallback_subject_spec(
                     query,
@@ -189,6 +193,7 @@ def generate_subject_spec(
                 )
                 spec.used_model = model_name
                 spec.unloaded = unloaded
+                spec.used_fallback = True
                 return spec
 
             visual_desc = str(parsed.get("visual_description") or "").strip()

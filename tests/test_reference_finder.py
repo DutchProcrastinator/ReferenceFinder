@@ -192,9 +192,10 @@ class DownloaderTests(unittest.TestCase):
 
 
 class DescriberTests(unittest.TestCase):
-    def test_describer_picks_strict_default_pulls_generates_spec_and_unloads(self) -> None:
+    def test_describer_reuses_vl_model_by_default_and_unloads_explicit_desc_model(self) -> None:
         unload_calls: list[dict[str, object]] = []
         pull_calls: list[dict[str, object]] = []
+        requested_models: list[str] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
             if request.url.path == "/api/tags":
@@ -203,7 +204,6 @@ class DescriberTests(unittest.TestCase):
                     json={
                         "models": [
                             {"name": "huihui_ai/qwen3-vl-abliterated:8b-instruct"},
-                            {"name": "qwen3:1.7b"},
                         ]
                     },
                 )
@@ -214,7 +214,8 @@ class DescriberTests(unittest.TestCase):
                 unload_calls.append(json.loads(request.content.decode("utf-8")))
                 return httpx.Response(200, json={"done": True})
             body = json.loads(request.content.decode("utf-8"))
-            self.assertEqual(body["model"], llm_utils.DEFAULT_DESC_MODEL)
+            self.assertEqual(body.get("reasoning_effort"), "none")
+            requested_models.append(body["model"])
             return httpx.Response(
                 200,
                 json={
@@ -237,6 +238,7 @@ class DescriberTests(unittest.TestCase):
             )
 
         client = httpx.Client(transport=httpx.MockTransport(handler))
+        # Default: reuses active VL model without pulling or unloading a second model.
         spec = describer.generate_subject_spec(
             "dildo",
             api_base="http://localhost:11434/v1",
@@ -244,14 +246,32 @@ class DescriberTests(unittest.TestCase):
             exclude_override="bullet toys",
             client=client,
         )
-        self.assertEqual(spec.used_model, llm_utils.DEFAULT_DESC_MODEL)
-        self.assertEqual(pull_calls, [{"model": llm_utils.DEFAULT_DESC_MODEL, "stream": True}])
-        self.assertTrue(spec.unloaded)
+        self.assertEqual(spec.used_model, "huihui_ai/qwen3-vl-abliterated:8b-instruct")
+        self.assertFalse(spec.unloaded)
+        self.assertFalse(spec.used_fallback)
+        self.assertEqual(pull_calls, [])
+        self.assertEqual(unload_calls, [])
         self.assertIn("rounded tip", spec.visual_description)
         self.assertIn("vibrators", spec.exclude_lookalikes)
         self.assertIn("bullet toys", spec.exclude_lookalikes)
         self.assertEqual(spec.orientation_rule, "Tip at top edge, base at bottom edge.")
+
+        # Explicit --desc-model: auto-pulls if missing and unloads via keep_alive: 0.
+        spec_custom = describer.generate_subject_spec(
+            "dildo",
+            api_base="http://localhost:11434/v1",
+            desc_model=llm_utils.DEFAULT_DESC_MODEL,
+            vl_model="huihui_ai/qwen3-vl-abliterated:8b-instruct",
+            client=client,
+        )
+        self.assertEqual(spec_custom.used_model, llm_utils.DEFAULT_DESC_MODEL)
+        self.assertTrue(spec_custom.unloaded)
+        self.assertEqual(pull_calls, [{"model": llm_utils.DEFAULT_DESC_MODEL, "stream": True}])
         self.assertEqual(unload_calls, [{"model": llm_utils.DEFAULT_DESC_MODEL, "keep_alive": 0}])
+        self.assertEqual(
+            requested_models,
+            ["huihui_ai/qwen3-vl-abliterated:8b-instruct", llm_utils.DEFAULT_DESC_MODEL],
+        )
 
     def test_describer_falls_back_to_vl_model_on_small_model_refusal(self) -> None:
         tried_models: list[str] = []

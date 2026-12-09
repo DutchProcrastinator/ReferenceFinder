@@ -15,9 +15,9 @@ curl -fsSL https://ollama.com/install.sh | sh
 
 ReferenceFinder automatically launches `ollama serve` in the background (with a CLI notice) if local Ollama (`localhost:11434`) is not already running. *(Disable with `--no-auto-start`.)*
 
-When `--model` / `--desc-model` are omitted on Ollama, ReferenceFinder always uses these exact abliterated defaults (auto-pulling them once if missing, rather than picking unrelated censored models that may already be installed):
-- **Small describer model:** `huihui_ai/qwen3-abliterated:1.7b` (runs once at startup to describe the subject, orientation rule, and extra search queries, then unloads via `keep_alive: 0`)
-- **VL judge model:** `huihui_ai/qwen3-vl-abliterated:8b-instruct` (abliterated so explicit/adult references are judged objectively without safety refusals)
+When `--model` is omitted on Ollama, ReferenceFinder always uses its abliterated VL default (auto-pulling it once if missing, rather than picking unrelated censored models that may already be installed):
+- **Default VL judge & describer model:** `huihui_ai/qwen3-vl-abliterated:8b-instruct` (runs once at startup to generate the visual description, upright orientation rule, lookalike exclusions, and extra search queries, then evaluates candidate images without a second model download or VRAM swap)
+- **Optional separate describer model (`--desc-model`):** e.g. `huihui_ai/qwen3-abliterated:1.7b` (runs once and immediately unloads from VRAM via `keep_alive: 0`)
 
 *(Disable upfront description with `--no-describe`, or disable auto-pulling with `--no-pull`.)*
 
@@ -58,7 +58,7 @@ python3 -m unittest discover -s tests -v
 - `--no-bg`: Require plain/white/transparent/uniform backgrounds with zero clutter.
 - `--allow-multiple`: Allow multiple subjects in one frame (still rejects multi-panel collages).
 - `--orientation`: Override expected upright orientation rule (default: top/tip at top, base/bottom at bottom).
-- `--desc-model` / `--no-describe` / `--description`: Configure, disable, or manually supply the upfront subject description.
+- `--desc-model` / `--no-describe` / `--description`: Use a separate describer model (auto-unloaded after describing), disable the upfront description step, or supply a manual description (by default, the active VL model generates it).
 - `--exclude`: Add extra lookalikes or unwanted variants to reject (supplements the describer's automatic lookalike exclusions, e.g. `--exclude "vibrators, buttons, cords"`).
 - `--no-pull`: Disable automatic Ollama model pulling.
 - `--no-auto-start`: Disable automatic startup of local `ollama serve` when not already running.

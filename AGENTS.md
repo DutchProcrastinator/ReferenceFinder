@@ -21,7 +21,7 @@ Before concluding any task or when asked for a handoff:
 - **Dependencies:** `ddgs>=7.0.0`, `httpx>=0.27.0`, `pillow>=10.0.0` (standard library `argparse`, `unittest`, `json`, `hashlib`, `pathlib`).
 - **Local AI Backend:** OpenAI-compatible local server (default: Ollama at `http://localhost:11434/v1`; supports `llama-server` / LM Studio via `--api-base`).
   - Default VL judge model: `huihui_ai/qwen3-vl-abliterated:8b-instruct` (strict default on Ollama when `--model` is omitted; auto-pulled via `/api/pull` unless `--no-pull`).
-  - Default upfront small describer model: `huihui_ai/qwen3-abliterated:1.7b` (strict default on Ollama when `--desc-model` is omitted; runs once to generate `SubjectSpec`, then unloads via Ollama `keep_alive: 0`; disable with `--no-describe`).
+  - Default upfront describer: Reuses the active VL model (`huihui_ai/qwen3-vl-abliterated:8b-instruct`) with `reasoning_effort: "none"` to generate `SubjectSpec` (description, upright orientation rule, lookalike exclusions, search queries) without an extra download/VRAM swap. Passing `--desc-model` uses a separate model and unloads it via Ollama `keep_alive: 0`; disable with `--no-describe`.
 
 ## Coding Standards & Conventions
 - **Local-only guarantee:** Never introduce cloud AI SDKs or remote inference endpoints.
