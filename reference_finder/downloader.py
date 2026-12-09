@@ -21,6 +21,8 @@ DEFAULT_HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 
+DEFAULT_DOWNLOAD_TIMEOUT = httpx.Timeout(connect=5.0, read=6.0, write=5.0, pool=5.0)
+
 FORMAT_TO_EXT = {
     "JPEG": ".jpg",
     "PNG": ".png",

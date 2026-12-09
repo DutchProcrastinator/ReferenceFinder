@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from io import BytesIO
 import json
 import os
@@ -16,14 +18,23 @@ from PIL import Image
 
 from .describer import SubjectSpec, fallback_subject_spec, generate_subject_spec
 from .downloader import (
+    DEFAULT_DOWNLOAD_TIMEOUT,
     DEFAULT_HEADERS,
+    DownloadedImage,
     download_candidate,
     encode_preview,
+    hamming_distance,
     load_existing_hashes,
     next_image_index,
 )
-from .llm_utils import DEFAULT_VL_MODEL, LLMConnectionError
-from .search import SearchBackendError, iter_search_images
+from .llm_utils import (
+    DEFAULT_VL_MODEL,
+    LLMConnectionError,
+    detect_gpu_vram,
+    is_local_url,
+    recommend_vlm_workers,
+)
+from .search import ImageCandidate, SearchBackendError, iter_search_images
 from .vl_judge import LocalVLJudge, VLMConnectionError, VLVerdict
 
 
@@ -187,6 +198,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write a _report.json log inside the output folder with accepted/rejected URLs.",
     )
     parser.add_argument(
+        "-j",
+        "--workers",
+        type=int,
+        default=None,
+        help=(
+            "Max parallel VLM workers (default: auto-calculated from free GPU VRAM while "
+            "leaving headroom for the system)."
+        ),
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -260,6 +281,9 @@ def _clean_existing_folder(
 def run_pipeline(args: argparse.Namespace) -> int:
     if args.count <= 0:
         print("Error: --count must be at least 1.", file=sys.stderr)
+        return 2
+    if args.workers is not None and args.workers <= 0:
+        print("Error: --workers must be at least 1.", file=sys.stderr)
         return 2
 
     folder_name = args.folder or slugify_folder_name(args.query)
@@ -362,6 +386,23 @@ def run_pipeline(args: argparse.Namespace) -> int:
             if q not in extra_queries:
                 extra_queries.append(q)
 
+    if judge is not None:
+        if args.workers is not None:
+            vlm_workers = args.workers
+            print(f"Concurrency: {vlm_workers} VLM worker(s) (--workers)")
+        else:
+            vram = detect_gpu_vram()
+            vlm_workers = recommend_vlm_workers(vram, is_local=is_local_url(args.api_base))
+            if vram is not None and is_local_url(args.api_base):
+                print(
+                    f"Concurrency: {vlm_workers} VLM worker(s) "
+                    f"(auto from {vram.free_mb / 1024:.1f}/{vram.total_mb / 1024:.1f} GiB free VRAM)"
+                )
+    else:
+        vlm_workers = 1
+
+    dl_workers = max(4, vlm_workers * 2)
+
     print(
         f"Searching for {args.query!r} (safesearch={args.safesearch}) -> "
         f"saving {needed} more approved image(s) into {target_dir}/"
@@ -372,7 +413,56 @@ def run_pipeline(args: argparse.Namespace) -> int:
     rejected = 0
     inspected = 0
     refusal_streak = 0
+    interrupted = False
     report_entries: list[dict[str, object]] = []
+    inflight_sha256: set[str] = set()
+    inflight_dhashes: list[int] = []
+
+    def _is_duplicate(img: DownloadedImage) -> str | None:
+        if img.sha256 in seen_sha256 or img.sha256 in inflight_sha256:
+            return "exact duplicate"
+        if any(hamming_distance(img.dhash, prev) <= 4 for prev in seen_dhashes):
+            return "near-duplicate"
+        if any(hamming_distance(img.dhash, prev) <= 4 for prev in inflight_dhashes):
+            return "near-duplicate"
+        return None
+
+    def _record_skip(pos: int, cand: ImageCandidate, reason: str) -> None:
+        nonlocal skipped
+        skipped += 1
+        if args.verbose:
+            print(f"  [{pos}] SKIP   ({reason}) {cand.url}")
+        if args.save_report:
+            report_entries.append({"url": cand.url, "status": "skipped", "reason": reason})
+
+    def _save_approved(pos: int, cand: ImageCandidate, img: DownloadedImage, verdict_info: str) -> None:
+        nonlocal next_idx, saved
+        filename = f"{next_idx:03d}_{img.sha256[:8]}{img.extension}"
+        out_path = target_dir / filename
+        out_path.write_bytes(img.raw_bytes)
+
+        seen_sha256.add(img.sha256)
+        seen_dhashes.append(img.dhash)
+        next_idx += 1
+        saved += 1
+
+        total_now = existing_count + saved
+        prefix = f"[{pos}] " if args.verbose else ""
+        print(
+            f"  {prefix}Saved ({total_now}/{args.count}) "
+            f"{filename} [{img.width}x{img.height}] ({verdict_info})"
+        )
+        if args.save_report:
+            report_entries.append(
+                {
+                    "file": filename,
+                    "url": cand.url,
+                    "status": "kept",
+                    "width": img.width,
+                    "height": img.height,
+                    "info": verdict_info,
+                }
+            )
 
     try:
         candidate_stream = iter_search_images(
@@ -383,32 +473,56 @@ def run_pipeline(args: argparse.Namespace) -> int:
             max_candidates=args.max_candidates,
         )
 
-        with httpx.Client(timeout=15.0, headers=DEFAULT_HEADERS) as dl_client:
-            for pos, cand in enumerate(candidate_stream, start=1):
-                if saved >= needed:
-                    break
-                inspected = pos
+        dl_pool = ThreadPoolExecutor(max_workers=dl_workers)
+        vl_pool = ThreadPoolExecutor(max_workers=vlm_workers) if judge is not None else None
+        try:
+            with httpx.Client(
+                timeout=DEFAULT_DOWNLOAD_TIMEOUT,
+                headers=DEFAULT_HEADERS,
+                limits=httpx.Limits(max_connections=dl_workers * 2, max_keepalive_connections=dl_workers),
+            ) as dl_client:
+                dl_futures: dict[Future[tuple[DownloadedImage | None, str | None]], tuple[int, ImageCandidate]] = {}
+                vl_futures: dict[Future[VLVerdict], tuple[int, ImageCandidate, DownloadedImage]] = {}
+                ready_queue: deque[tuple[int, ImageCandidate, DownloadedImage]] = deque()
+                stream_exhausted = False
+                max_ready_backlog = max(4, vlm_workers * 2)
 
-                img, skip_reason = download_candidate(
-                    dl_client,
-                    cand.url,
-                    min_size=args.min_size,
-                    seen_sha256=seen_sha256,
-                    seen_dhashes=seen_dhashes,
-                )
-                if img is None:
-                    skipped += 1
-                    if args.verbose:
-                        print(f"  [{pos}] SKIP   ({skip_reason}) {cand.url}")
-                    if args.save_report:
-                        report_entries.append(
-                            {"url": cand.url, "status": "skipped", "reason": skip_reason}
+                def _fill_downloads() -> None:
+                    nonlocal inspected, stream_exhausted
+                    while (
+                        not stream_exhausted
+                        and saved < needed
+                        and len(dl_futures) < dl_workers
+                        and len(ready_queue) + len(vl_futures) < max_ready_backlog
+                    ):
+                        try:
+                            cand = next(candidate_stream)
+                        except StopIteration:
+                            stream_exhausted = True
+                            break
+                        inspected += 1
+                        pos = inspected
+                        fut = dl_pool.submit(
+                            download_candidate,
+                            dl_client,
+                            cand.url,
+                            min_size=args.min_size,
                         )
-                    continue
+                        dl_futures[fut] = (pos, cand)
 
-                if judge is not None:
-                    try:
-                        verdict = judge.evaluate(
+                def _fill_vlm() -> None:
+                    if judge is None or vl_pool is None:
+                        return
+                    while saved < needed and len(vl_futures) < vlm_workers and ready_queue:
+                        pos, cand, img = ready_queue.popleft()
+                        dup_reason = _is_duplicate(img)
+                        if dup_reason is not None:
+                            _record_skip(pos, cand, dup_reason)
+                            continue
+                        inflight_sha256.add(img.sha256)
+                        inflight_dhashes.append(img.dhash)
+                        fut = vl_pool.submit(
+                            judge.evaluate,
                             img.preview_b64,
                             img.preview_mime,
                             subject=args.query,
@@ -419,72 +533,91 @@ def run_pipeline(args: argparse.Namespace) -> int:
                             min_score=args.min_score,
                             custom_criteria=args.criteria,
                         )
-                    except VLMConnectionError as exc:
-                        print(f"\nError communicating with VLM: {exc}", file=sys.stderr)
-                        return 1
+                        vl_futures[fut] = (pos, cand, img)
 
-                    if verdict.refused:
-                        refusal_streak += 1
-                    else:
-                        refusal_streak = 0
+                _fill_downloads()
+                while saved < needed and (dl_futures or vl_futures or ready_queue):
+                    _fill_vlm()
+                    active: list[Future[object]] = list(dl_futures.keys()) + list(vl_futures.keys())
+                    if not active:
+                        break
+                    done, _ = wait(active, return_when=FIRST_COMPLETED)
 
-                    if refusal_streak >= 3:
-                        print(
-                            "\nWarning: The local model refused 3 consecutive images. "
-                            "Use an uncensored/abliterated VL checkpoint such as "
-                            "'huihui_ai/qwen3-vl-abliterated:8b-instruct' in Ollama.",
-                            file=sys.stderr,
-                        )
-                        refusal_streak = 0
+                    for fut in done:
+                        if fut in dl_futures:
+                            pos, cand = dl_futures.pop(fut)
+                            img, skip_reason = fut.result()
+                            if img is None:
+                                _record_skip(pos, cand, skip_reason or "download failed")
+                                continue
+                            dup_reason = _is_duplicate(img)
+                            if dup_reason is not None:
+                                _record_skip(pos, cand, dup_reason)
+                                continue
+                            if judge is None:
+                                if saved < needed:
+                                    _save_approved(pos, cand, img, f"{img.width}x{img.height}")
+                            else:
+                                ready_queue.append((pos, cand, img))
+                        elif fut in vl_futures:
+                            pos, cand, img = vl_futures.pop(fut)
+                            inflight_sha256.discard(img.sha256)
+                            try:
+                                inflight_dhashes.remove(img.dhash)
+                            except ValueError:
+                                pass
+                            try:
+                                verdict = fut.result()
+                            except VLMConnectionError as exc:
+                                print(f"\nError communicating with VLM: {exc}", file=sys.stderr)
+                                return 1
 
-                    if not verdict.accepted:
-                        rejected += 1
-                        flags = _format_reject_flags(verdict)
-                        if args.verbose:
-                            print(
-                                f"  [{pos}] REJECT ({flags}, score={verdict.score}/10) - {verdict.reason}"
-                            )
-                        if args.save_report:
-                            report_entries.append(
-                                {
-                                    "url": cand.url,
-                                    "status": "rejected",
-                                    "flags": flags,
-                                    "score": verdict.score,
-                                    "reason": verdict.reason,
-                                }
-                            )
-                        continue
-                    verdict_info = f"score={verdict.score}/10 - {verdict.reason}"
-                else:
-                    verdict_info = f"{img.width}x{img.height}"
+                            if verdict.refused:
+                                refusal_streak += 1
+                            else:
+                                refusal_streak = 0
 
-                filename = f"{next_idx:03d}_{img.sha256[:8]}{img.extension}"
-                out_path = target_dir / filename
-                out_path.write_bytes(img.raw_bytes)
+                            if refusal_streak >= 3:
+                                print(
+                                    "\nWarning: The local model refused 3 consecutive images. "
+                                    "Use an uncensored/abliterated VL checkpoint such as "
+                                    "'huihui_ai/qwen3-vl-abliterated:8b-instruct' in Ollama.",
+                                    file=sys.stderr,
+                                )
+                                refusal_streak = 0
 
-                seen_sha256.add(img.sha256)
-                seen_dhashes.append(img.dhash)
-                next_idx += 1
-                saved += 1
+                            if not verdict.accepted:
+                                rejected += 1
+                                flags = _format_reject_flags(verdict)
+                                if args.verbose:
+                                    print(
+                                        f"  [{pos}] REJECT ({flags}, score={verdict.score}/10) - {verdict.reason}"
+                                    )
+                                if args.save_report:
+                                    report_entries.append(
+                                        {
+                                            "url": cand.url,
+                                            "status": "rejected",
+                                            "flags": flags,
+                                            "score": verdict.score,
+                                            "reason": verdict.reason,
+                                        }
+                                    )
+                                continue
 
-                total_now = existing_count + saved
-                prefix = f"[{pos}] " if args.verbose else ""
-                print(
-                    f"  {prefix}Saved ({total_now}/{args.count}) "
-                    f"{filename} [{img.width}x{img.height}] ({verdict_info})"
-                )
-                if args.save_report:
-                    report_entries.append(
-                        {
-                            "file": filename,
-                            "url": cand.url,
-                            "status": "kept",
-                            "width": img.width,
-                            "height": img.height,
-                            "info": verdict_info,
-                        }
-                    )
+                            if saved < needed:
+                                verdict_info = f"score={verdict.score}/10 - {verdict.reason}"
+                                _save_approved(pos, cand, img, verdict_info)
+
+                    if saved < needed:
+                        _fill_vlm()
+                        _fill_downloads()
+        finally:
+            dl_pool.shutdown(wait=False, cancel_futures=True)
+            if vl_pool is not None:
+                vl_pool.shutdown(wait=False, cancel_futures=True)
+    except KeyboardInterrupt:
+        interrupted = True
     except SearchBackendError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -498,6 +631,14 @@ def run_pipeline(args: argparse.Namespace) -> int:
         )
 
     total_final = existing_count + saved
+    if interrupted:
+        print(
+            f"\nInterrupted: saved {saved} new image(s) "
+            f"(checked {inspected}: {skipped} skipped, {rejected} rejected). "
+            f"{target_dir}/ now has {total_final}/{args.count} images."
+        )
+        return 130
+
     if inspected == 0:
         print("No candidate images returned by search.", file=sys.stderr)
         return 1

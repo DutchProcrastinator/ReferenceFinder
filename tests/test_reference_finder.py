@@ -455,6 +455,20 @@ class VLJudgeTests(unittest.TestCase):
                     "score": 9,
                     "reason": "tip pointing downward",
                 },
+                {
+                    "item": "silicone dildo",
+                    "lookalike": False,
+                    "match": True,
+                    "text": False,
+                    "single": True,
+                    "top_at": "top",
+                    "orient": "upright",
+                    "upright": True,
+                    "clear": True,
+                    "clean_bg": True,
+                    "score": 9,
+                    "reason": "clean upright shot",
+                },
             ]
         )
 
@@ -519,6 +533,10 @@ class VLJudgeTests(unittest.TestCase):
             self.assertFalse(upside_down.correct_orientation)
             self.assertEqual(upside_down.orientation, "upside_down")
 
+            compact_ok = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="dildo", subject_spec=spec)
+            self.assertTrue(compact_ok.accepted)
+            self.assertEqual(compact_ok.depicted_item, "silicone dildo")
+
             refused = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="refuse-case", subject_spec=spec)
             self.assertFalse(refused.accepted)
             self.assertTrue(refused.refused)
@@ -581,16 +599,29 @@ class CLITests(unittest.TestCase):
             search.ImageCandidate(url="https://example.com/good2.png"),
         ]
 
-        # 1st call cleans existing file (has_text=True -> deleted),
-        # next 3 calls inspect the 3 valid streamed search candidates.
-        eval_results = iter(
-            [
-                vl_judge.VLVerdict(False, True, True, True, True, True, True, 9, "text overlay"),
-                vl_judge.VLVerdict(True, True, False, True, True, True, True, 9, "clean single upright"),
-                vl_judge.VLVerdict(False, True, False, False, True, True, True, 8, "two items shown"),
-                vl_judge.VLVerdict(True, True, False, True, True, True, True, 8, "sharp upright"),
-            ]
-        )
+        # Map each image's encoded preview to a deterministic verdict so concurrent
+        # download + VLM workers always produce deterministic results.
+        def _b64(raw: bytes) -> str:
+            with Image.open(BytesIO(raw)) as im:
+                return downloader.encode_preview(im)[0]
+
+        verdict_by_b64 = {
+            _b64(img_existing_bad_text): vl_judge.VLVerdict(
+                False, True, True, True, True, True, True, 9, "text overlay"
+            ),
+            _b64(img_good_1): vl_judge.VLVerdict(
+                True, True, False, True, True, True, True, 9, "clean single upright"
+            ),
+            _b64(img_bad_two): vl_judge.VLVerdict(
+                False, True, False, False, True, True, True, 8, "two items shown"
+            ),
+            _b64(img_good_2): vl_judge.VLVerdict(
+                True, True, False, True, True, True, True, 8, "sharp upright"
+            ),
+        }
+
+        def fake_evaluate(image_b64: str, *args: object, **kwargs: object) -> vl_judge.VLVerdict:
+            return verdict_by_b64[image_b64]
 
         spec = describer.SubjectSpec(
             query="dildo",
@@ -618,9 +649,11 @@ class CLITests(unittest.TestCase):
                 ),
                 patch("reference_finder.cli.LocalVLJudge.resolve_model", return_value="qwen3-vl-abliterated"),
                 patch("reference_finder.cli.generate_subject_spec", return_value=spec),
-                patch("reference_finder.cli.LocalVLJudge.evaluate", side_effect=lambda *a, **kw: next(eval_results)),
+                patch("reference_finder.cli.LocalVLJudge.evaluate", side_effect=fake_evaluate),
             ):
-                rc = cli.main(["dildo", "-n", "2", "-o", str(out_root), "--clean-existing", "--save-report"])
+                rc = cli.main(
+                    ["dildo", "-n", "2", "-o", str(out_root), "--workers", "2", "--clean-existing", "--save-report"]
+                )
 
             output = buf.getvalue()
             self.assertEqual(rc, 0)
@@ -630,23 +663,15 @@ class CLITests(unittest.TestCase):
             self.assertTrue((target / "_report.json").exists())
             # Default output stays concise: no SKIP/REJECT/CLEAN noise, only saved items & summary.
             self.assertIn("Saved (1/2)", output)
-            self.assertIn("1 skipped, 1 rejected", output)
+            self.assertIn("Saved (2/2)", output)
             self.assertNotIn("SKIP", output)
             self.assertNotIn("REJECT", output)
             self.assertNotIn("CLEAN", output)
 
-            # Verbose mode prints detailed per-candidate SKIP/REJECT/CLEAN lines.
+            # Verbose mode (-n 3 with 2 good, 1 bad, 1 missing so all 4 candidates are processed).
             verbose_target = out_root / "dildo_v"
             verbose_target.mkdir(parents=True)
             (verbose_target / "001_oldbad.png").write_bytes(img_existing_bad_text)
-            eval_results_v = iter(
-                [
-                    vl_judge.VLVerdict(False, True, True, True, True, True, True, 9, "text overlay"),
-                    vl_judge.VLVerdict(True, True, False, True, True, True, True, 9, "clean single upright"),
-                    vl_judge.VLVerdict(False, True, False, False, True, True, True, 8, "two items shown"),
-                    vl_judge.VLVerdict(True, True, False, True, True, True, True, 8, "sharp upright"),
-                ]
-            )
             buf_v = StringIO()
             with (
                 redirect_stdout(buf_v),
@@ -657,13 +682,26 @@ class CLITests(unittest.TestCase):
                 ),
                 patch("reference_finder.cli.LocalVLJudge.resolve_model", return_value="qwen3-vl-abliterated"),
                 patch("reference_finder.cli.generate_subject_spec", return_value=spec),
-                patch("reference_finder.cli.LocalVLJudge.evaluate", side_effect=lambda *a, **kw: next(eval_results_v)),
+                patch("reference_finder.cli.LocalVLJudge.evaluate", side_effect=fake_evaluate),
             ):
                 rc_v = cli.main(
-                    ["dildo", "-n", "2", "-o", str(out_root), "--folder", "dildo_v", "--clean-existing", "--verbose"]
+                    [
+                        "dildo",
+                        "-n",
+                        "3",
+                        "-o",
+                        str(out_root),
+                        "--folder",
+                        "dildo_v",
+                        "--workers",
+                        "2",
+                        "--clean-existing",
+                        "--verbose",
+                    ]
                 )
             output_v = buf_v.getvalue()
             self.assertEqual(rc_v, 0)
+            self.assertIn("1 skipped, 1 rejected", output_v)
             self.assertIn("CLEAN", output_v)
             self.assertIn("SKIP", output_v)
             self.assertIn("REJECT", output_v)
@@ -776,6 +814,53 @@ class LLMUtilsTests(unittest.TestCase):
             cmd = popen_mock.call_args.args[0]
             self.assertEqual(cmd, ["/usr/local/bin/ollama", "serve"])
             self.assertTrue(popen_mock.call_args.kwargs.get("start_new_session"))
+
+    def test_vram_detection_and_worker_recommendation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            drm = Path(tmp)
+            # Small iGPU (512 MiB) + discrete 24 GiB GPU -> should pick the discrete GPU.
+            igpu = drm / "card0" / "device"
+            igpu.mkdir(parents=True)
+            (igpu / "mem_info_vram_total").write_text(str(512 * 1024 * 1024), encoding="utf-8")
+            (igpu / "mem_info_vram_used").write_text(str(128 * 1024 * 1024), encoding="utf-8")
+
+            dgpu = drm / "card1" / "device"
+            dgpu.mkdir(parents=True)
+            (dgpu / "mem_info_vram_total").write_text(str(24576 * 1024 * 1024), encoding="utf-8")
+            (dgpu / "mem_info_vram_used").write_text(str(15360 * 1024 * 1024), encoding="utf-8")
+
+            info = llm_utils.detect_gpu_vram(drm_root=drm)
+            assert info is not None
+            self.assertEqual(info.total_mb, 24576)
+            self.assertEqual(info.used_mb, 15360)
+            self.assertEqual(info.free_mb, 9216)
+
+        # Remote / unknown GPU -> safe fallback to 1 worker.
+        self.assertEqual(llm_utils.recommend_vlm_workers(None), 1)
+        self.assertEqual(
+            llm_utils.recommend_vlm_workers(llm_utils.VRAMInfo(24576, 8000, 16576, "test"), is_local=False),
+            1,
+        )
+        # 8 GiB GPU with 3 GiB free -> 1 worker.
+        self.assertEqual(
+            llm_utils.recommend_vlm_workers(llm_utils.VRAMInfo(8192, 5120, 3072, "test")),
+            1,
+        )
+        # 12 GiB GPU with 6 GiB free (4 GiB headroom -> 2 GiB usable) -> 1 worker.
+        self.assertEqual(
+            llm_utils.recommend_vlm_workers(llm_utils.VRAMInfo(12288, 6144, 6144, "test")),
+            1,
+        )
+        # 24 GiB GPU with 9 GiB free (6 GiB headroom -> 3 GiB usable) -> 2 workers.
+        self.assertEqual(
+            llm_utils.recommend_vlm_workers(llm_utils.VRAMInfo(24576, 15360, 9216, "test")),
+            2,
+        )
+        # 24 GiB GPU with 16 GiB free -> capped at 3 workers to preserve system responsiveness.
+        self.assertEqual(
+            llm_utils.recommend_vlm_workers(llm_utils.VRAMInfo(24576, 8192, 16384, "test")),
+            3,
+        )
 
 
 if __name__ == "__main__":

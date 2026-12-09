@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -61,6 +63,119 @@ SMALL_MODEL_HINTS = (
 
 class LLMConnectionError(RuntimeError):
     """Raised when a local LLM/VLM server cannot be reached or has no models."""
+
+
+@dataclass(slots=True)
+class VRAMInfo:
+    """Detected GPU VRAM capacity and current availability in MiB."""
+
+    total_mb: int
+    used_mb: int
+    free_mb: int
+    source: str
+
+
+def is_local_url(api_base: str) -> bool:
+    """Return True if ``api_base`` points to the local machine."""
+    host = (urlparse(api_base).hostname or "").lower()
+    return host in {"localhost", "127.0.0.1", "::1"}
+
+
+def detect_gpu_vram(drm_root: Path = Path("/sys/class/drm")) -> VRAMInfo | None:
+    """Best-effort detection of the primary GPU's total/used/free VRAM in MiB.
+
+    Checks Linux AMD sysfs (``amdgpu``) first, then ``nvidia-smi``. Returns ``None``
+    when VRAM cannot be determined (e.g. CPU-only or unsupported platform).
+    """
+    best: VRAMInfo | None = None
+
+    # 1. Linux AMD GPUs expose exact byte counters in /sys/class/drm/card*/device/.
+    if drm_root.is_dir():
+        for total_path in sorted(drm_root.glob("card*/device/mem_info_vram_total")):
+            used_path = total_path.with_name("mem_info_vram_used")
+            if not used_path.is_file():
+                continue
+            try:
+                total_bytes = int(total_path.read_text(encoding="utf-8").strip())
+                used_bytes = int(used_path.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                continue
+            if total_bytes <= 0:
+                continue
+            total_mb = total_bytes // (1024 * 1024)
+            used_mb = max(0, used_bytes // (1024 * 1024))
+            free_mb = max(0, total_mb - used_mb)
+            candidate = VRAMInfo(total_mb=total_mb, used_mb=used_mb, free_mb=free_mb, source="amdgpu-sysfs")
+            if best is None or candidate.total_mb > best.total_mb:
+                best = candidate
+        if best is not None:
+            return best
+
+    # 2. NVIDIA GPUs via nvidia-smi.
+    nvidia_smi = shutil.which("nvidia-smi")
+    if nvidia_smi:
+        try:
+            proc = subprocess.run(
+                [
+                    nvidia_smi,
+                    "--query-gpu=memory.total,memory.free",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                check=False,
+            )
+            if proc.returncode == 0:
+                for line in proc.stdout.splitlines():
+                    parts = [p.strip() for p in line.split(",")]
+                    if len(parts) != 2:
+                        continue
+                    try:
+                        total_mb = int(float(parts[0]))
+                        free_mb = int(float(parts[1]))
+                    except ValueError:
+                        continue
+                    if total_mb <= 0:
+                        continue
+                    used_mb = max(0, total_mb - free_mb)
+                    candidate = VRAMInfo(
+                        total_mb=total_mb,
+                        used_mb=used_mb,
+                        free_mb=max(0, free_mb),
+                        source="nvidia-smi",
+                    )
+                    if best is None or candidate.total_mb > best.total_mb:
+                        best = candidate
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    return best
+
+
+def recommend_vlm_workers(
+    vram: VRAMInfo | None,
+    *,
+    is_local: bool = True,
+    max_auto_workers: int = 3,
+    per_extra_worker_mb: int = 2560,
+    min_headroom_mb: int = 4096,
+    headroom_fraction: float = 0.25,
+) -> int:
+    """Calculate a conservative VLM concurrency count leaving GPU headroom for the system.
+
+    Reserves at least ``min_headroom_mb`` (4 GiB) or ``headroom_fraction`` (25%) of total
+    VRAM for the OS/desktop, and requires ``per_extra_worker_mb`` (2.5 GiB) of remaining
+    free VRAM for each additional concurrent VLM worker.
+    """
+    if not is_local or vram is None or vram.total_mb <= 0:
+        return 1
+    headroom_mb = max(min_headroom_mb, int(vram.total_mb * headroom_fraction))
+    usable_mb = vram.free_mb - headroom_mb
+    if usable_mb < per_extra_worker_mb:
+        return 1
+    extra = usable_mb // per_extra_worker_mb
+    return max(1, min(max_auto_workers, 1 + extra))
 
 
 def auth_headers(api_key: str = "local") -> dict[str, str]:

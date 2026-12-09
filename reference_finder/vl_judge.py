@@ -78,66 +78,42 @@ def build_judge_prompt(
     )
 
     single_rule = (
-        f"4. single_reference: true ONLY if the image shows ONE single {subject!r} "
-        "(reject if 2 or more items/variants are shown side-by-side, in a lineup, or in a collage/grid)."
+        f"4. single: true ONLY if ONE single {subject!r} is shown (false for 2+ items, lineups, or collages)."
         if single_mode
-        else "4. single_reference: true ONLY if the image is a single unified photograph/frame "
-        "(reject multi-panel collages, grids, or split-screen comparisons)."
+        else "4. single: true ONLY if single unified photo (false for multi-panel collages/grids)."
     )
     bg_rule = (
-        "7. clean_background: true ONLY if the subject is isolated on a plain, solid, white, "
-        "transparent, or completely uniform backdrop with no distracting objects."
+        "7. clean_bg: true ONLY if isolated on plain/white/transparent/uniform backdrop with zero clutter."
         if strict_no_bg
-        else "7. clean_background: true if the background has minimal interference and does not "
-        "distract from or obscure the subject (prefer plain, studio, or uncluttered backgrounds)."
+        else "7. clean_bg: true if background is uncluttered and does not distract from the subject."
     )
     excl_header = f"Exclude lookalikes (MUST REJECT): {excl_text}\n" if excl_text else ""
     excl_rule = (
-        f"2. is_excluded_lookalike: true if the image shows a closely related subtype, cousin item, "
-        f"or forbidden feature instead of an exact {subject!r} ({excl_text})."
+        f"2. lookalike: true if image depicts an excluded variant/cousin item or forbidden feature ({excl_text})."
         if excl_text
-        else f"2. is_excluded_lookalike: true if the image shows a closely related subtype or "
-        f"different product category instead of an exact {subject!r}."
+        else f"2. lookalike: true if image depicts a closely related subtype instead of exact {subject!r}."
     )
-    extra = f"\n8. extra_criteria: {custom_criteria}" if custom_criteria else ""
+    extra = f"\n8. extra: {custom_criteria}" if custom_criteria else ""
 
     return (
-        f"You are a strict curator building a clean visual reference dataset for the EXACT subject: {subject!r}.\n"
-        f"Expected visual appearance: {spec_desc}\n"
+        f"Strict reference curator for EXACT subject: {subject!r}.\n"
+        f"Appearance: {spec_desc}\n"
         f"{excl_header}\n"
-        "Inspect the attached image carefully. First identify what is actually depicted and where its "
-        "top/bottom parts lie in the frame, then answer EVERY criterion objectively:\n"
-        f"1. depicted_item & matches_subject: First name the exact object shown in depicted_item. "
-        f"Set matches_subject to true ONLY if it is strictly {subject!r} matching the expected visual "
-        "appearance (not a cousin item or different variant).\n"
+        "Inspect the image carefully. Identify the object and its top/bottom edges first, then judge:\n"
+        f"1. item & match: Name the exact object in 2-5 words. match=true ONLY if strictly {subject!r}.\n"
         f"{excl_rule}\n"
-        "3. has_text: true if ANY visible text, words, letters, brand logos with text, captions, "
-        "measurements, price tags, watermarks, URLs, or UI overlays appear anywhere in the image "
-        "(must be false for a clean reference).\n"
+        "3. text: true if ANY text, letters, logos with text, captions, measurements, watermarks, URLs, or UI appear.\n"
         f"{single_rule}\n"
-        f"5. top_part_location, orientation & correct_orientation: Check carefully where the expected "
-        f"top/tip is in the image ('top', 'bottom', 'left', 'right', or 'unclear') and classify the "
-        f"overall orientation ('upright', 'upside_down', 'sideways', 'tilted', or 'other'). "
-        f"If the base/bottom is near the top edge and the tip/top points downward, orientation MUST be "
-        f"'upside_down' and correct_orientation MUST be false. "
-        f"Set correct_orientation to true ONLY if {orient_text}\n"
-        "6. is_clear: true if the image is sharp, well-lit, unobstructed, and uncropped.\n"
+        f"5. top_at, orient & upright: Locate expected top/tip ('top'|'bottom'|'left'|'right'|'unclear') "
+        f"and classify orient ('upright'|'upside_down'|'sideways'|'tilted'|'other'). "
+        f"If base/bottom is at top and tip points down, orient='upside_down' and upright=false. "
+        f"upright=true ONLY if {orient_text}\n"
+        "6. clear: true if sharp, well-lit, unobstructed, and uncropped.\n"
         f"{bg_rule}{extra}\n\n"
-        "Respond with ONLY a single JSON object and no other text:\n"
-        "{\n"
-        '  "depicted_item": "specific name of the object shown (including any buttons, cords, extra attachments, etc.)",\n'
-        '  "is_excluded_lookalike": true or false,\n'
-        '  "matches_subject": true or false,\n'
-        '  "has_text": true or false,\n'
-        '  "single_reference": true or false,\n'
-        '  "top_part_location": "top" | "bottom" | "left" | "right" | "unclear",\n'
-        '  "orientation": "upright" | "upside_down" | "sideways" | "tilted" | "other",\n'
-        '  "correct_orientation": true or false,\n'
-        '  "is_clear": true or false,\n'
-        '  "clean_background": true or false,\n'
-        '  "score": integer 1 to 10,\n'
-        '  "reason": "short one-sentence reason"\n'
-        "}"
+        "Return ONLY compact single-line JSON (no markdown, 2-6 word item and reason):\n"
+        '{"item":"2-5 words","lookalike":false,"match":true,"text":false,"single":true,'
+        '"top_at":"top","orient":"upright","upright":true,"clear":true,"clean_bg":true,'
+        '"score":8,"reason":"3-6 words"}'
     )
 
 
@@ -162,7 +138,10 @@ class LocalVLJudge:
         self.auto_start = auto_start
         self.timeout = timeout
         self._owns_client = client is None
-        self._client = client or httpx.Client(timeout=timeout)
+        self._client = client or httpx.Client(
+            timeout=timeout,
+            limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+        )
 
     def close(self) -> None:
         if self._owns_client:
@@ -241,7 +220,7 @@ class LocalVLJudge:
         body = {
             "model": model_name,
             "temperature": 0.0,
-            "max_tokens": 400,
+            "max_tokens": 240,
             "messages": [
                 {
                     "role": "user",
@@ -296,17 +275,39 @@ class LocalVLJudge:
                 raw_text=raw_text,
             )
 
-        depicted_item = str(parsed.get("depicted_item") or "").strip()
-        is_excluded_lookalike = _as_bool(parsed.get("is_excluded_lookalike"), default=False)
-        matches_subject = _as_bool(parsed.get("matches_subject"), default=False)
+        depicted_item = str(parsed.get("item") or parsed.get("depicted_item") or "").strip()
+        is_excluded_lookalike = _as_bool(
+            parsed.get("lookalike") if "lookalike" in parsed else parsed.get("is_excluded_lookalike"),
+            default=False,
+        )
+        matches_subject = _as_bool(
+            parsed.get("match") if "match" in parsed else parsed.get("matches_subject"),
+            default=False,
+        )
         if is_excluded_lookalike:
             matches_subject = False
 
-        has_text = _as_bool(parsed.get("has_text"), default=False)
-        single_reference = _as_bool(parsed.get("single_reference"), default=True)
-        raw_orientation = str(parsed.get("orientation") or "").strip().lower().replace(" ", "_")
-        top_part_location = str(parsed.get("top_part_location") or "").strip().lower()
-        correct_orientation = _as_bool(parsed.get("correct_orientation"), default=True)
+        has_text = _as_bool(
+            parsed.get("text") if "text" in parsed else parsed.get("has_text"),
+            default=False,
+        )
+        single_reference = _as_bool(
+            parsed.get("single") if "single" in parsed else parsed.get("single_reference"),
+            default=True,
+        )
+        raw_orientation = (
+            str(parsed.get("orient") or parsed.get("orientation") or "")
+            .strip()
+            .lower()
+            .replace(" ", "_")
+        )
+        top_part_location = (
+            str(parsed.get("top_at") or parsed.get("top_part_location") or "").strip().lower()
+        )
+        correct_orientation = _as_bool(
+            parsed.get("upright") if "upright" in parsed else parsed.get("correct_orientation"),
+            default=True,
+        )
 
         # In default upright mode (no custom --orientation override), enforce consistency
         # between spatial grounding fields and correct_orientation so upside-down/sideways
@@ -317,8 +318,14 @@ class LocalVLJudge:
             if top_part_location in {"bottom", "left", "right"}:
                 correct_orientation = False
 
-        is_clear = _as_bool(parsed.get("is_clear"), default=False)
-        clean_background = _as_bool(parsed.get("clean_background"), default=False)
+        is_clear = _as_bool(
+            parsed.get("clear") if "clear" in parsed else parsed.get("is_clear"),
+            default=False,
+        )
+        clean_background = _as_bool(
+            parsed.get("clean_bg") if "clean_bg" in parsed else parsed.get("clean_background"),
+            default=False,
+        )
         score = _as_score(parsed.get("score"))
         reason = str(parsed.get("reason") or "").strip() or "no reason provided"
 
