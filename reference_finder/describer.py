@@ -11,6 +11,7 @@ from .llm_utils import (
     LLMConnectionError,
     auth_headers,
     ensure_model_available,
+    ensure_ollama_running,
     extract_json_object,
     extract_message_text,
     is_refusal_response,
@@ -88,6 +89,7 @@ def generate_subject_spec(
     desc_model: str | None = None,
     vl_model: str | None = None,
     auto_pull: bool = True,
+    auto_start: bool = True,
     orientation_override: str | None = None,
     description_override: str | None = None,
     require_single_override: bool | None = None,
@@ -107,6 +109,7 @@ def generate_subject_spec(
     http = client or httpx.Client(timeout=timeout)
     base = api_base.rstrip("/")
     try:
+        ensure_ollama_running(http, base, auto_start=auto_start)
         chosen_model = desc_model
         if chosen_model:
             ensure_model_available(http, base, chosen_model, auto_pull=auto_pull)

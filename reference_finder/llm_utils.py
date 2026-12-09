@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
+import time
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -69,6 +73,85 @@ def auth_headers(api_key: str = "local") -> dict[str, str]:
 def ollama_root_url(api_base: str) -> str:
     base = api_base.rstrip("/")
     return base[:-3] if base.endswith("/v1") else base
+
+
+def is_local_ollama_url(api_base: str) -> bool:
+    """Return True if ``api_base`` targets a local Ollama server on port 11434."""
+    parsed = urlparse(api_base)
+    host = (parsed.hostname or "").lower()
+    return host in {"localhost", "127.0.0.1", "::1"} and parsed.port == 11434
+
+
+def ensure_ollama_running(
+    client: httpx.Client,
+    api_base: str,
+    *,
+    auto_start: bool = True,
+    startup_timeout: float = 15.0,
+    poll_interval: float = 0.3,
+) -> bool:
+    """Start local ``ollama serve`` in the background if local Ollama is not reachable.
+
+    Returns True if this call started Ollama, or False if it was already running
+    (or ``api_base`` does not point to a local Ollama endpoint).
+    """
+    if not is_local_ollama_url(api_base):
+        return False
+
+    root = ollama_root_url(api_base)
+    try:
+        client.get(f"{root}/api/tags", timeout=2.0)
+        return False
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        pass
+    except httpx.HTTPError:
+        return False
+
+    if not auto_start:
+        raise LLMConnectionError(
+            f"Ollama is not running at {root} and --no-auto-start was set. "
+            "Start Ollama manually (`ollama serve`) or omit --no-auto-start."
+        )
+
+    ollama_bin = shutil.which("ollama")
+    if not ollama_bin:
+        raise LLMConnectionError(
+            f"Could not connect to local Ollama at {root} and 'ollama' was not found on PATH. "
+            "Install Ollama (https://ollama.com) or pass --api-base for another local server."
+        )
+
+    print(f"Ollama is not running at {root} — starting 'ollama serve' in the background...")
+    try:
+        proc = subprocess.Popen(
+            [ollama_bin, "serve"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        raise LLMConnectionError(f"Failed to launch 'ollama serve': {exc}") from exc
+
+    deadline = time.monotonic() + startup_timeout
+    while time.monotonic() < deadline:
+        exit_code = proc.poll()
+        try:
+            resp = client.get(f"{root}/api/tags", timeout=2.0)
+            if resp.status_code < 500:
+                print(f"Ollama is ready at {root}.")
+                return True
+        except httpx.HTTPError:
+            pass
+        if exit_code is not None:
+            raise LLMConnectionError(
+                f"'ollama serve' exited unexpectedly (code {exit_code}) before {root} became ready. "
+                "Run 'ollama serve' manually to inspect its logs."
+            )
+        time.sleep(poll_interval)
+
+    raise LLMConnectionError(
+        f"Started 'ollama serve', but {root} did not become ready within {startup_timeout:.0f}s. "
+        "Run 'ollama serve' manually to inspect its logs."
+    )
 
 
 def list_ollama_tags(client: httpx.Client, api_base: str) -> list[str] | None:

@@ -13,6 +13,7 @@ from .llm_utils import (
     LLMConnectionError,
     auth_headers,
     ensure_model_available,
+    ensure_ollama_running,
     extract_json_object,
     extract_message_text,
     is_refusal_response,
@@ -121,6 +122,7 @@ class LocalVLJudge:
         api_key: str = "local",
         model: str | None = None,
         auto_pull: bool = True,
+        auto_start: bool = True,
         timeout: float = 90.0,
         client: httpx.Client | None = None,
     ) -> None:
@@ -128,6 +130,7 @@ class LocalVLJudge:
         self.api_key = api_key
         self.model = model
         self.auto_pull = auto_pull
+        self.auto_start = auto_start
         self.timeout = timeout
         self._owns_client = client is None
         self._client = client or httpx.Client(timeout=timeout)
@@ -145,6 +148,11 @@ class LocalVLJudge:
     def resolve_model(self) -> str:
         """Return configured model, or auto-select/pull an Ollama VL model."""
         try:
+            ensure_ollama_running(
+                self._client,
+                self.api_base,
+                auto_start=self.auto_start,
+            )
             if self.model:
                 ensure_model_available(
                     self._client,

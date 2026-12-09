@@ -11,8 +11,9 @@ Running a local OpenAI-compatible server via **Ollama** (or `llama-server` / LM 
 
 ```bash
 curl -fsSL https://ollama.com/install.sh | sh
-ollama serve
 ```
+
+ReferenceFinder automatically launches `ollama serve` in the background (with a CLI notice) if local Ollama (`localhost:11434`) is not already running. *(Disable with `--no-auto-start`.)*
 
 When `--model` / `--desc-model` are omitted on Ollama, ReferenceFinder always uses these exact abliterated defaults (auto-pulling them once if missing, rather than picking unrelated censored models that may already be installed):
 - **Small describer model:** `huihui_ai/qwen3-abliterated:1.7b` (runs once at startup to describe the subject, orientation rule, and extra search queries, then unloads via `keep_alive: 0`)
@@ -59,6 +60,7 @@ python3 -m unittest discover -s tests -v
 - `--orientation`: Override expected upright orientation rule (default: top/tip at top, base/bottom at bottom).
 - `--desc-model` / `--no-describe` / `--description`: Configure, disable, or manually supply the upfront subject description.
 - `--no-pull`: Disable automatic Ollama model pulling.
+- `--no-auto-start`: Disable automatic startup of local `ollama serve` when not already running.
 - `--clean-existing`: Re-check saved images in the output folder and delete failing ones before collecting more.
 - `--min-score` / `--min-size`: Minimum VLM score `1–10` (default: `7`) and minimum short-side pixels (default: `400`).
 - `--safesearch`: `off` (default), `moderate`, or `on`.

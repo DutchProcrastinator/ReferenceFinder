@@ -555,6 +555,75 @@ class LLMUtilsTests(unittest.TestCase):
             [{"model": llm_utils.DEFAULT_VL_MODEL, "stream": True}],
         )
 
+    def test_ensure_ollama_running_auto_starts_and_respects_flags(self) -> None:
+        self.assertTrue(llm_utils.is_local_ollama_url("http://localhost:11434/v1"))
+        self.assertTrue(llm_utils.is_local_ollama_url("http://127.0.0.1:11434/v1"))
+        self.assertFalse(llm_utils.is_local_ollama_url("http://localhost:8080/v1"))
+        self.assertFalse(llm_utils.is_local_ollama_url("http://192.168.1.50:11434/v1"))
+
+        # 1. Non-Ollama URL -> no probe, no spawn.
+        non_ollama_client = httpx.Client(
+            transport=httpx.MockTransport(lambda req: (_ for _ in ()).throw(AssertionError("should not probe")))
+        )
+        self.assertFalse(llm_utils.ensure_ollama_running(non_ollama_client, "http://localhost:8080/v1"))
+
+        # 2. Already running -> returns False without spawning.
+        running_client = httpx.Client(
+            transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"models": []}))
+        )
+        with patch("reference_finder.llm_utils.subprocess.Popen") as popen_mock:
+            self.assertFalse(llm_utils.ensure_ollama_running(running_client, "http://localhost:11434/v1"))
+            popen_mock.assert_not_called()
+
+        # 3. Down with auto_start=False -> raises without spawning.
+        def always_down(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection refused", request=req)
+
+        down_client = httpx.Client(transport=httpx.MockTransport(always_down))
+        with patch("reference_finder.llm_utils.subprocess.Popen") as popen_mock:
+            with self.assertRaises(llm_utils.LLMConnectionError):
+                llm_utils.ensure_ollama_running(down_client, "http://localhost:11434/v1", auto_start=False)
+            popen_mock.assert_not_called()
+
+        # 4. Down with no ollama binary -> raises helpful error.
+        with patch("reference_finder.llm_utils.shutil.which", return_value=None):
+            with self.assertRaises(llm_utils.LLMConnectionError):
+                llm_utils.ensure_ollama_running(down_client, "http://localhost:11434/v1", auto_start=True)
+
+        # 5. Down, then becomes ready after spawning `ollama serve`.
+        attempts = {"count": 0}
+
+        def starts_on_second_call(req: httpx.Request) -> httpx.Response:
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise httpx.ConnectError("connection refused", request=req)
+            return httpx.Response(200, json={"models": []})
+
+        starting_client = httpx.Client(transport=httpx.MockTransport(starts_on_second_call))
+
+        class FakeProc:
+            returncode = None
+
+            def poll(self) -> int | None:
+                return None
+
+        with (
+            patch("reference_finder.llm_utils.shutil.which", return_value="/usr/local/bin/ollama"),
+            patch("reference_finder.llm_utils.subprocess.Popen", return_value=FakeProc()) as popen_mock,
+        ):
+            started = llm_utils.ensure_ollama_running(
+                starting_client,
+                "http://localhost:11434/v1",
+                auto_start=True,
+                startup_timeout=2.0,
+                poll_interval=0.01,
+            )
+            self.assertTrue(started)
+            popen_mock.assert_called_once()
+            cmd = popen_mock.call_args.args[0]
+            self.assertEqual(cmd, ["/usr/local/bin/ollama", "serve"])
+            self.assertTrue(popen_mock.call_args.kwargs.get("start_new_session"))
+
 
 if __name__ == "__main__":
     unittest.main()

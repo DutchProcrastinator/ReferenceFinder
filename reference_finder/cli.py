@@ -162,6 +162,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not automatically pull missing models from Ollama.",
     )
     parser.add_argument(
+        "--no-auto-start",
+        action="store_true",
+        help="Do not automatically start 'ollama serve' if local Ollama is not running.",
+    )
+    parser.add_argument(
         "--clean-existing",
         action="store_true",
         help="Re-check already saved images in the output folder and delete any that fail.",
@@ -249,12 +254,14 @@ def run_pipeline(args: argparse.Namespace) -> int:
     judge: LocalVLJudge | None = None
     active_model: str | None = None
     auto_pull = not args.no_pull
+    auto_start = not args.no_auto_start
     if not args.no_vl:
         judge = LocalVLJudge(
             api_base=args.api_base,
             api_key=args.api_key,
             model=args.model,
             auto_pull=auto_pull,
+            auto_start=auto_start,
         )
         try:
             active_model = judge.resolve_model()
@@ -283,6 +290,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 desc_model=args.desc_model,
                 vl_model=active_model,
                 auto_pull=auto_pull,
+                auto_start=auto_start,
                 orientation_override=args.orientation,
                 description_override=args.description,
                 require_single_override=require_single_override,
