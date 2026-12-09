@@ -65,8 +65,8 @@ def build_parser() -> argparse.ArgumentParser:
         "-o",
         "--out-dir",
         type=Path,
-        default=Path("."),
-        help="Parent directory where the subject folder is created (default: current directory).",
+        default=Path("images"),
+        help="Parent directory where the subject folder is created (default: ./images).",
     )
     parser.add_argument(
         "--folder",

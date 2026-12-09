@@ -1,6 +1,6 @@
 # ReferenceFinder
 
-**ReferenceFinder** is a local Python CLI tool that scrapes image search results (with SafeSearch off by default) and filters them through a **local Vision-Language Model** so only clear, high-quality reference images with no text, a single upright subject, and minimal background clutter are saved into `./<query>/`.
+**ReferenceFinder** is a local Python CLI tool that scrapes image search results (with SafeSearch off by default) and filters them through a **local Vision-Language Model** so only clear, high-quality reference images with no text, a single upright subject, and minimal background clutter are saved into `./images/<query>/`.
 
 It keeps paginating through search results and query variations until the target number of approved images (default: `20`) is saved, or no more candidate images can be found.
 
@@ -30,7 +30,7 @@ pip install -r requirements.txt
 
 ### 3. Run Examples
 ```bash
-# Default run: auto-pulls missing Ollama models, describes subject, and saves 20 clean upright images into ./dildo/
+# Default run: auto-pulls missing Ollama models, describes subject, and saves 20 clean upright images into ./images/dildo/
 python3 ref_finder.py "dildo" -n 20 --no-bg
 
 # Skip the small upfront describer model
@@ -41,7 +41,7 @@ python3 ref_finder.py "dildo" -n 20 --no-bg \
   --desc-model qwen3:1.7b \
   --model huihui_ai/qwen3-vl-abliterated:8b-instruct
 
-# Re-verify existing images in ./dildo/ (deletes failing files) and top back up to 20
+# Re-verify existing images in ./images/dildo/ (deletes failing files) and top back up to 20
 python3 ref_finder.py "dildo" -n 20 --no-bg --clean-existing
 
 # Multi-person/scene query (auto-detects person/scene mode, or force with --scene)
@@ -55,6 +55,7 @@ python3 -m unittest discover -s tests -v
 
 ### Key CLI Options
 - `-n, --count`: Target approved image count (default: `20`).
+- `-o, --out-dir`: Parent directory for curated subject folders (default: `./images`, saving into `./images/<query>/`).
 - `--no-bg`: Require plain/white/transparent/uniform backgrounds with zero clutter.
 - `--allow-multiple`: Allow multiple subjects in one frame (still rejects multi-panel collages).
 - `--allow-people`: Allow people, hands, or body parts in frame (automatically rejected by default for object-only queries).

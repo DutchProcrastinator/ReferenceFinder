@@ -15,7 +15,7 @@ Before concluding any task or when asked for a handoff:
 5. Keep git commits atomic (one logical change per commit; do not mix unrelated refactors with feature/bug fixes), and after verifying tests pass on any meaningful change, push to `origin/main` without asking.
 
 ## Project Purpose & Tech Stack
-**ReferenceFinder** is a local Python CLI tool that scrapes image search results (with SafeSearch off by default) and curates clean visual reference datasets into `./<query>/` (default target: `20`, configurable via `-n`) using **local-only** LLM/VLM inference. It never calls public/cloud AI APIs because queries may involve explicit/adult reference material.
+**ReferenceFinder** is a local Python CLI tool that scrapes image search results (with SafeSearch off by default) and curates clean visual reference datasets into `./images/<query>/` (default target: `20`, configurable via `-n`) using **local-only** LLM/VLM inference. It never calls public/cloud AI APIs because queries may involve explicit/adult reference material.
 
 - **Runtime & Environment:** Fedora Linux 45, Python `>=3.10` (host: Python 3.15.2), AMD Radeon RX 7900 XTX (`gfx1100`, 24 GB VRAM).
 - **Dependencies:** `ddgs>=7.0.0`, `httpx>=0.27.0`, `pillow>=10.0.0` (standard library `argparse`, `unittest`, `json`, `hashlib`, `pathlib`).
@@ -34,4 +34,4 @@ Before concluding any task or when asked for a handoff:
 - `/` — Entry script (`ref_finder.py`), packaging (`pyproject.toml`, `requirements.txt`), and continuity docs (`AGENTS.md`, `README.md`, `TASKS.md`, `DECISIONS.md`).
 - `reference_finder/` — Core Python package modules (`cli.py`, `search.py`, `downloader.py`, `describer.py`, `vl_judge.py`, `llm_utils.py`).
 - `tests/` — Offline `unittest` test suite (`test_reference_finder.py`).
-- `./<query>/` — Runtime output folders for curated images (never commit downloaded reference datasets or `_report.json` logs).
+- `images/<query>/` — Runtime output folders for curated images (gitignored; never commit downloaded reference datasets or `_report.json` logs).

@@ -15,5 +15,6 @@ dist/
 .ruff_cache/
 
 # ReferenceFinder runtime outputs
+images/
 _report.json
 **/_report.json

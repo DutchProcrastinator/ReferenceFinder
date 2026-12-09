@@ -633,6 +633,10 @@ class CLITests(unittest.TestCase):
         self.assertEqual(cli.slugify_folder_name("coffee mug"), "coffee_mug")
         self.assertEqual(cli.slugify_folder_name("Red  Coffee-Mug!"), "red_coffee_mug")
 
+    def test_default_out_dir_is_images(self) -> None:
+        args = cli.build_parser().parse_args(["coffee mug"])
+        self.assertEqual(args.out_dir, Path("images"))
+
     def test_end_to_end_clean_existing_and_collect_target(self) -> None:
         img_existing_bad_text = make_png_bytes(500, 500, pattern=3)
         img_good_1 = make_png_bytes(500, 500, pattern=0)
