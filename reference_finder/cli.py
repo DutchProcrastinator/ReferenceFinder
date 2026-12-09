@@ -233,6 +233,8 @@ def _format_reject_flags(verdict: VLVerdict) -> str:
     flags: list[str] = []
     if verdict.has_text:
         flags.append("text-detected")
+    if verdict.has_effects:
+        flags.append("motion-or-effects")
     if verdict.has_people:
         flags.append("people-present")
     if not verdict.single_reference:

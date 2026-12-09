@@ -44,6 +44,7 @@ class VLVerdict:
     raw_text: str = ""
     is_excluded_lookalike: bool = False
     has_people: bool = False
+    has_effects: bool = False
     orientation: str = "upright"
     depicted_item: str = ""
 
@@ -95,7 +96,8 @@ def build_judge_prompt(
     )
     if strict_no_bg:
         bg_rule = (
-            "7. clean_bg: true ONLY if isolated on plain/white/transparent/uniform backdrop with zero clutter."
+            "7. clean_bg: true ONLY if isolated on a plain, solid, white, transparent, or uniform studio "
+            "backdrop with zero props or shadows."
         )
     elif is_scene:
         bg_rule = (
@@ -103,12 +105,24 @@ def build_judge_prompt(
         )
     else:
         bg_rule = (
-            "7. clean_bg: true if background is uncluttered and does not distract from the subject."
+            "7. clean_bg: true ONLY if background is plain, neutral, or a clean minimal studio surface "
+            "(false for cluttered rooms, messy bedding/sheets, busy patterns, extra props, or distracting lifestyle scenery)."
+        )
+    if is_scene:
+        effects_rule = (
+            "\n8. effects: true if ANY edited-in graphics, arrows, icons, stickers, sparkles, motion lines, "
+            "decorative borders, or heavy motion blur appear (must be false)."
+        )
+    else:
+        effects_rule = (
+            "\n8. effects: true if the object appears in motion/vibrating (motion blur, shaking, ghosting, "
+            "or vibrating trails) OR has ANY edited-in graphic effects (vibration wave arcs, motion lines, "
+            "ripples, arrows, icons, badges, sparkles, callouts, or borders; must be false — photo must be completely still and unedited)."
         )
     people_rule = (
         ""
         if allow_people_mode
-        else "\n8. people: true if ANY person, woman, man, face, hand, fingers, or human body part "
+        else "\n9. people: true if ANY person, woman, man, face, hand, fingers, or human body part "
         "appears anywhere in the image (holding, touching, using, or near the object; must be false)."
     )
     people_json = "" if allow_people_mode else ',"people":false'
@@ -132,7 +146,7 @@ def build_judge_prompt(
         if excl_text
         else f"2. lookalike: true if image depicts a closely related subtype instead of exact {subject!r}."
     )
-    extra = f"\n9. extra: {custom_criteria}" if custom_criteria else ""
+    extra = f"\n10. extra: {custom_criteria}" if custom_criteria else ""
 
     return (
         f"Strict reference curator for EXACT subject: {subject!r}.\n"
@@ -145,9 +159,9 @@ def build_judge_prompt(
         f"{single_rule}\n"
         f"{orient_rule_line}\n"
         "6. clear: true if sharp, well-lit, unobstructed, and uncropped.\n"
-        f"{bg_rule}{people_rule}{extra}\n\n"
+        f"{bg_rule}{effects_rule}{people_rule}{extra}\n\n"
         "Return ONLY compact single-line JSON (no markdown, 2-6 word item and reason):\n"
-        f'{{"item":"2-5 words","lookalike":false,"match":true,"text":false,"single":true{people_json},'
+        f'{{"item":"2-5 words","lookalike":false,"match":true,"text":false,"effects":false,"single":true{people_json},'
         f'{orient_json},"clear":true,"clean_bg":true,'
         '"score":8,"reason":"3-6 words"}'
     )
@@ -334,6 +348,10 @@ class LocalVLJudge:
             parsed.get("text") if "text" in parsed else parsed.get("has_text"),
             default=False,
         )
+        has_effects = _as_bool(
+            parsed.get("effects") if "effects" in parsed else parsed.get("has_effects"),
+            default=False,
+        )
         has_people = (
             False
             if allow_people_mode
@@ -387,6 +405,7 @@ class LocalVLJudge:
             matches_subject
             and not is_excluded_lookalike
             and not has_people
+            and not has_effects
             and not has_text
             and single_reference
             and correct_orientation
@@ -408,6 +427,7 @@ class LocalVLJudge:
             raw_text=raw_text,
             is_excluded_lookalike=is_excluded_lookalike,
             has_people=has_people,
+            has_effects=has_effects,
             orientation=raw_orientation or ("upright" if correct_orientation else "other"),
             depicted_item=depicted_item,
         )

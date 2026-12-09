@@ -516,6 +516,22 @@ class VLJudgeTests(unittest.TestCase):
                     "score": 9,
                     "reason": "person holding item",
                 },
+                {
+                    "item": "vibrator with wave lines",
+                    "lookalike": False,
+                    "match": True,
+                    "text": False,
+                    "effects": True,
+                    "single": True,
+                    "people": False,
+                    "top_at": "top",
+                    "orient": "upright",
+                    "upright": True,
+                    "clear": True,
+                    "clean_bg": True,
+                    "score": 9,
+                    "reason": "graphic vibration lines added",
+                },
             ]
         )
 
@@ -594,6 +610,11 @@ class VLJudgeTests(unittest.TestCase):
             )
             self.assertTrue(with_person_allowed.accepted)
             self.assertFalse(with_person_allowed.has_people)
+
+            with_effects = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="dildo", subject_spec=spec)
+            self.assertFalse(with_effects.accepted)
+            self.assertTrue(with_effects.has_effects)
+            self.assertIn("motion-or-effects", cli._format_reject_flags(with_effects))
 
             refused = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="refuse-case", subject_spec=spec)
             self.assertFalse(refused.accepted)
