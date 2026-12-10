@@ -63,6 +63,7 @@ python3 -m unittest discover -s tests -v
 - `--allow-multiple`: Allow multiple subjects in one frame (still rejects multi-panel collages).
 - `--allow-people`: Allow people, hands, or body parts in frame (automatically rejected by default for object-only queries).
 - `--scene`: Force `person_or_scene` mode (allows people and multiple subjects, uses natural photo queries instead of white-background product queries; also auto-detected for human/action queries).
+- `-g, --gender`: Target subject gender for `person_or_scene` queries: `female` *(default)*, `male`, `trans-woman` *(alias: `trans-female`)*, `trans-man` *(alias: `trans-male`)*, or `any` *(alias: `both`)*. Automatically ignored for object-only queries.
 - `--orientation`: Override expected upright orientation rule (default: top/tip at top, base/bottom at bottom).
 - `-d, --description`: Clarify what an ambiguous query means (e.g. `-d "lots of cum on face, porn"`); feeds into the describer to steer **both** search queries (skipping the bare ambiguous term) and VLM judging while keeping the folder named after `query`.
 - `--desc-model` / `--no-describe`: Use a separate describer model (auto-unloaded after describing) or disable the upfront description step (by default, the active VL model generates it).

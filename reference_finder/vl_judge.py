@@ -7,7 +7,12 @@ from typing import Any
 
 import httpx
 
-from .describer import DEFAULT_ORIENTATION_RULE, DEFAULT_SCENE_ORIENTATION_RULE, SubjectSpec
+from .describer import (
+    DEFAULT_ORIENTATION_RULE,
+    DEFAULT_SCENE_ORIENTATION_RULE,
+    GENDER_DESCRIPTORS,
+    SubjectSpec,
+)
 from .llm_utils import (
     DEFAULT_VL_MODEL,
     LLMConnectionError,
@@ -162,6 +167,17 @@ def build_judge_prompt(
         if user_desc
         else ""
     )
+    active_gender = (
+        subject_spec.gender
+        if (is_scene and subject_spec and subject_spec.gender in GENDER_DESCRIPTORS)
+        else ""
+    )
+    gender_header = (
+        f"REQUIRED subject gender: {GENDER_DESCRIPTORS[active_gender]} "
+        "(match=false if the primary featured subject/recipient is clearly a different gender).\n"
+        if active_gender
+        else ""
+    )
     match_rule = (
         f"1. item, desc_obs, desc_score, desc_match & match: "
         f"First state what is shown in item (2-5 words) and objectively state in desc_obs (3-6 words) "
@@ -186,6 +202,7 @@ def build_judge_prompt(
     return (
         f"Strict reference curator for EXACT subject: {subject!r}.\n"
         f"{user_desc_header}"
+        f"{gender_header}"
         f"Appearance: {spec_desc}\n"
         f"{excl_header}\n"
         "Inspect the image carefully. Identify what is actually visible and its orientation first, then judge:\n"

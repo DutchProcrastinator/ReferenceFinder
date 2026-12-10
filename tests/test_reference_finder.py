@@ -882,6 +882,40 @@ class CLITests(unittest.TestCase):
         prompt = describer.build_describer_prompt("facial", user_description=args.description)
         self.assertIn("lots of cum on face, porn", prompt)
 
+    def test_gender_flag_aliases_and_scene_vs_object_behavior(self) -> None:
+        self.assertEqual(describer.normalize_gender("female"), "female")
+        self.assertEqual(describer.normalize_gender("male"), "male")
+        self.assertEqual(describer.normalize_gender("both"), "any")
+        self.assertEqual(describer.normalize_gender("trans female"), "trans-woman")
+        self.assertEqual(describer.normalize_gender("trans-male"), "trans-man")
+        with self.assertRaises(ValueError):
+            describer.normalize_gender("invalid-value")
+
+        default_args = cli.build_parser().parse_args(["facial"])
+        self.assertEqual(default_args.gender, "female")
+
+        short_args = cli.build_parser().parse_args(["portrait", "-g", "trans female"])
+        self.assertEqual(short_args.gender, "trans-woman")
+
+        both_args = cli.build_parser().parse_args(["portrait", "-g", "both"])
+        self.assertEqual(both_args.gender, "any")
+
+        # Object mode ignores gender completely.
+        obj_spec = describer.fallback_subject_spec("coffee mug", gender="female")
+        self.assertEqual(obj_spec.gender, "")
+        self.assertNotIn("REQUIRED subject gender", vl_judge.build_judge_prompt("coffee mug", subject_spec=obj_spec))
+
+        # Scene mode enforces gender unless 'any'.
+        scene_spec = describer.fallback_subject_spec("portrait", allow_people=True, gender="trans-woman")
+        self.assertEqual(scene_spec.gender, "trans-woman")
+        self.assertIn(
+            "REQUIRED subject gender: trans woman",
+            vl_judge.build_judge_prompt("portrait", subject_spec=scene_spec),
+        )
+        any_spec = describer.fallback_subject_spec("portrait", allow_people=True, gender="any")
+        self.assertEqual(any_spec.gender, "")
+        self.assertNotIn("REQUIRED subject gender", vl_judge.build_judge_prompt("portrait", subject_spec=any_spec))
+
     def test_clean_existing_handles_externally_deleted_file_and_daemon_pool(self) -> None:
         pool = cli._DaemonPool(2, name_prefix="test")
         try:

@@ -19,7 +19,13 @@ from typing import Any, Callable, Sequence
 import httpx
 from PIL import Image
 
-from .describer import SubjectSpec, fallback_subject_spec, generate_subject_spec
+from .describer import (
+    GENDER_SEARCH_TERMS,
+    SubjectSpec,
+    fallback_subject_spec,
+    generate_subject_spec,
+    normalize_gender,
+)
 from .downloader import (
     DEFAULT_DOWNLOAD_TIMEOUT,
     DEFAULT_HEADERS,
@@ -110,6 +116,13 @@ def slugify_folder_name(query: str) -> str:
     return cleaned.lower() or "references"
 
 
+def _parse_gender_arg(value: str) -> str:
+    try:
+        return normalize_gender(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ref-finder",
@@ -164,6 +177,17 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Force person/scene mode (allows people and multiple subjects, uses natural photo "
             "queries instead of white-background product queries)."
+        ),
+    )
+    parser.add_argument(
+        "-g",
+        "--gender",
+        type=_parse_gender_arg,
+        default="female",
+        help=(
+            "Target subject gender for person/scene queries: female (default), male, "
+            "trans-woman (alias: trans-female), trans-man (alias: trans-male), or any "
+            "(alias: both). Automatically ignored for object-only queries."
         ),
     )
     parser.add_argument(
@@ -344,7 +368,12 @@ def _build_search_queries(
 
     if user_description and user_description.strip():
         clean_desc = re.sub(r"\s+", " ", re.sub(r"[,;]+", " ", user_description)).strip()
-        combined = f"{query.strip()} {clean_desc}".strip()
+        gender_term = GENDER_SEARCH_TERMS.get(subject_spec.gender, "")
+        combined = (
+            f"{gender_term} {query.strip()} {clean_desc}".strip()
+            if (subject_spec.subject_type == "person_or_scene" and gender_term and gender_term not in clean_desc.lower())
+            else f"{query.strip()} {clean_desc}".strip()
+        )
         ordered: list[str] = []
         for candidate in [*subject_spec.search_queries, combined]:
             cleaned = candidate.strip()
@@ -352,6 +381,17 @@ def _build_search_queries(
                 ordered.append(cleaned)
         if not ordered:
             ordered.append(combined)
+        primary, extras = ordered[0], ordered[1:]
+    elif subject_spec.subject_type == "person_or_scene" and subject_spec.gender:
+        gender_term = GENDER_SEARCH_TERMS.get(subject_spec.gender, "")
+        fallback_primary = f"{gender_term} {query.strip()}".strip() if gender_term else query.strip()
+        ordered = []
+        for candidate in [*subject_spec.search_queries, fallback_primary]:
+            cleaned = candidate.strip()
+            if cleaned and cleaned.lower() != query.strip().lower() and cleaned not in ordered:
+                ordered.append(cleaned)
+        if not ordered:
+            ordered.append(fallback_primary)
         primary, extras = ordered[0], ordered[1:]
     else:
         primary = query
@@ -479,6 +519,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
             orientation_override=args.orientation,
             description_override=args.description,
             exclude_override=args.exclude,
+            gender=args.gender,
             require_single_item=not allow_multiple_flag,
             allow_people=allow_people_flag,
         )
@@ -495,6 +536,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 orientation_override=args.orientation,
                 description_override=args.description,
                 exclude_override=args.exclude,
+                gender=args.gender,
                 require_single_override=require_single_override,
                 allow_people_override=allow_people_override,
             )
@@ -516,11 +558,11 @@ def run_pipeline(args: argparse.Namespace) -> int:
             print(f"Subject description from {subject_spec.used_model}{unload_note}:")
         else:
             print("Subject specification:")
-        mode_label = (
-            "person/scene (people allowed)"
-            if subject_spec.allow_people
-            else "object (no people/hands)"
-        )
+        if subject_spec.allow_people:
+            gender_note = f", gender={subject_spec.gender or 'any'}"
+            mode_label = f"person/scene (people allowed{gender_note})"
+        else:
+            mode_label = "object (no people/hands)"
         print(f"  Mode:        {mode_label}")
         print(f"  Description: {subject_spec.visual_description}")
         print(f"  Orientation: {subject_spec.orientation_rule}")
