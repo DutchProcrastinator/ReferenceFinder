@@ -3,20 +3,18 @@
 Updated: 2026-12-10 · Branch: `main`
 
 ## 1. Completed
-- **Local Web GUI (`--gui` / `ref-finder-gui`)**: Built zero-dependency `ThreadingHTTPServer` on `127.0.0.1:8765` with 2.5s auto-refreshing GPU VRAM & Ollama status, live SSE progress, folder sidebar, gallery, and lightbox prev/next arrows (`←`/`→`/`Esc`) that auto-advance to the next image on Ban/Delete.
-- **Persistent Image Banlist (`-ban <folder> <numbers...>`)**: Stores SHA-256 + 64-bit perceptual `dHash` in `./images/<folder>/_banned.json`, deletes banned images, and skips exact and near-duplicate re-uploads before VLM inference.
-- **Multi-Source Search + Gender Targeting**: Added 4-source breadth-first `CandidateStream` (`duckduckgo`, `bing`, `openverse`, `wikimedia`) with automatic switchover and `-g`/`--gender` (`female` default on scenes; ignored on objects).
-- **Files Changed**: `reference_finder/gui.py`, `reference_finder/banlist.py`, `reference_finder/cli.py`, `tests/test_reference_finder.py`, `pyproject.toml`, `.gitignore`, `AGENTS.md`, `README.md`, `DECISIONS.md`, `TASKS.md`, `HANDOFF.md`.
+- **Selectable NSFW Search Backends**: Added opt-in `--nsfw` (real photos: `pornpics`, `redgifs`, `erome`, `xhamster` + `duckduckgo` fallback) and `--nsfw-art` (illustrated/hentai/furry: `e621` + `duckduckgo` fallback) in `reference_finder/search.py` and `reference_finder/cli.py`, keeping default SFW/general searches (`duckduckgo`, `bing`, `openverse`, `wikimedia`) untouched.
+- **Web GUI Toggles**: Added **NSFW Real** (`#nsfw-real-check`) and **NSFW Art** (`#nsfw-art-check`) toggle pills plus live **Sources** label updates in `reference_finder/gui.py`.
+- **Files Changed**: `reference_finder/search.py`, `reference_finder/cli.py`, `reference_finder/gui.py`, `tests/test_reference_finder.py`, `README.md`, `TASKS.md`, `DECISIONS.md`, `HANDOFF.md`.
 
 ## 2. Current State
-- **Build & Tests**: Passing — `.venv/bin/python -m py_compile` and `.venv/bin/python -m unittest discover -s tests -v` (`26/26` offline tests OK).
+- **Build & Tests**: Passing — `.venv/bin/python -m py_compile` and `.venv/bin/python -m unittest discover -s tests -v` (`29/29` offline tests OK, including `NSFWSearchBackendTests`).
 - **Open Limitations (non-blocking)**:
   - Local 8B/4B VL models (`qwen3-vl-abliterated`) can still occasionally miss 180° upside-down objects.
-  - Among zero-key sources, only DuckDuckGo honors `safesearch="off"`; Bing/Openverse/Wikimedia auto-skip quickly when low-yield on adult queries.
 
 ## 3. Next Step
-- **Live GUI & Banlist End-to-End Test**: Launch `.venv/bin/python ref_finder.py --gui`, review `./images/facial/` in the lightbox (test `←`/`→` arrows + **⊘ Ban** auto-advance), and click **+ Top Up Missing** to refill to 20 images while confirming banned images are skipped pre-VLM.
+- **Live GUI & NSFW Source End-to-End Test**: Launch `.venv/bin/python ref_finder.py --gui`, toggle **NSFW Real**, run `"bukkake"` to verify live yield, and test lightbox `←`/`→` navigation, **⊘ Ban** auto-advance, and **+ Top Up Missing**.
 - **Files Needed (if tweaking anything found)**:
-  1. `reference_finder/gui.py` — Local HTTP/SSE server, lightbox navigation, and live VRAM status UI.
-  2. `reference_finder/banlist.py` — `_banned.json` storage, SHA-256/dHash filtering, and `-ban` index parsing.
-  3. `reference_finder/cli.py` — Pipeline event hooks, `-ban` command, and pre-VLM ban skipping.
+  1. `reference_finder/search.py` — NSFW backend parsers (`pornpics`, `redgifs`, `erome`, `xhamster`, `e621`) and `resolve_backends`.
+  2. `reference_finder/gui.py` — **NSFW Real** / **NSFW Art** toggles, lightbox navigation, and live VRAM status UI.
+  3. `reference_finder/cli.py` — `--nsfw` / `--nsfw-art` flags and pipeline event hooks.
