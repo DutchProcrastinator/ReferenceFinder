@@ -15,10 +15,10 @@ Before concluding any task or when asked for a handoff:
 5. Keep git commits atomic (one logical change per commit; do not mix unrelated refactors with feature/bug fixes), and after verifying tests pass on any meaningful change, push to `origin/main` without asking.
 
 ## Project Purpose & Tech Stack
-**ReferenceFinder** is a local Python CLI tool that scrapes image search results (with SafeSearch off by default) and curates clean visual reference datasets into `./images/<query>/` (default target: `20`, configurable via `-n`) using **local-only** LLM/VLM inference. It never calls public/cloud AI APIs because queries may involve explicit/adult reference material.
+**ReferenceFinder** is a local Python CLI + localhost Web GUI tool that scrapes image search results (with SafeSearch off by default) and curates clean visual reference datasets into `./images/<query>/` (default target: `20`, configurable via `-n`) using **local-only** LLM/VLM inference. It never calls public/cloud AI APIs because queries may involve explicit/adult reference material.
 
 - **Runtime & Environment:** Fedora Linux 45, Python `>=3.10` (host: Python 3.15.2), AMD Radeon RX 7900 XTX (`gfx1100`, 24 GB VRAM).
-- **Dependencies:** `ddgs>=7.0.0`, `httpx>=0.27.0`, `pillow>=10.0.0` (standard library `argparse`, `unittest`, `json`, `hashlib`, `pathlib`).
+- **Dependencies:** `ddgs>=7.0.0`, `httpx>=0.27.0`, `pillow>=10.0.0` (standard library `argparse`, `http.server`, `unittest`, `json`, `hashlib`, `pathlib`).
 - **Local AI Backend:** OpenAI-compatible local server (default: Ollama at `http://localhost:11434/v1`; supports `llama-server` / LM Studio via `--api-base`).
   - Default VL judge model: `huihui_ai/qwen3-vl-abliterated:8b-instruct` (strict default on Ollama when `--model` is omitted; auto-pulled via `/api/pull` unless `--no-pull`).
   - Default upfront describer: Reuses the active VL model (`huihui_ai/qwen3-vl-abliterated:8b-instruct`) with `reasoning_effort: "none"` to generate `SubjectSpec` (description, upright orientation rule, lookalike exclusions, search queries) without an extra download/VRAM swap. Passing `--desc-model` uses a separate model and unloads it via Ollama `keep_alive: 0`; disable with `--no-describe`.
@@ -32,6 +32,6 @@ Before concluding any task or when asked for a handoff:
 
 ## Folder Conventions
 - `/` — Entry script (`ref_finder.py`), packaging (`pyproject.toml`, `requirements.txt`), and continuity docs (`AGENTS.md`, `README.md`, `TASKS.md`, `DECISIONS.md`).
-- `reference_finder/` — Core Python package modules (`cli.py`, `search.py`, `downloader.py`, `describer.py`, `vl_judge.py`, `llm_utils.py`).
+- `reference_finder/` — Core Python package modules (`cli.py`, `gui.py`, `banlist.py`, `search.py`, `downloader.py`, `describer.py`, `vl_judge.py`, `llm_utils.py`).
 - `tests/` — Offline `unittest` test suite (`test_reference_finder.py`).
-- `images/<query>/` — Runtime output folders for curated images (gitignored; never commit downloaded reference datasets or `_report.json` logs).
+- `images/<query>/` — Runtime output folders for curated images (gitignored; never commit downloaded reference datasets, `_banned.json`, or `_report.json` logs).

@@ -16,3 +16,4 @@ dependencies = [
 
 [project.scripts]
 ref-finder = "reference_finder.cli:main"
+ref-finder-gui = "reference_finder.cli:main_gui"

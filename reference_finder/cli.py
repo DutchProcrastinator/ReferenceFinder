@@ -19,6 +19,13 @@ from typing import Any, Callable, Sequence
 import httpx
 from PIL import Image
 
+from .banlist import (
+    ban_indices_in_folder,
+    is_banned_image,
+    load_banned_entries,
+    load_banned_hashes,
+    parse_ban_indices,
+)
 from .describer import (
     GENDER_SEARCH_TERMS,
     SubjectSpec,
@@ -131,7 +138,39 @@ def build_parser() -> argparse.ArgumentParser:
             "using a local Vision-Language Model."
         ),
     )
-    parser.add_argument("query", help="Subject to search for (e.g. 'dildo' or 'bukkake').")
+    parser.add_argument(
+        "query",
+        nargs="?",
+        default=None,
+        help="Subject to search for (e.g. 'dildo' or 'bukkake').",
+    )
+    parser.add_argument(
+        "-b",
+        "--ban",
+        nargs="+",
+        default=None,
+        metavar="ITEM",
+        help=(
+            "Ban saved image numbers in a folder so they are deleted and never downloaded/processed again "
+            "(e.g. -ban 'facial' 12, 15, 17 or 'facial' --ban 12,15,17)."
+        ),
+    )
+    parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="Launch the local browser Web GUI on 127.0.0.1 instead of running a single CLI search.",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="Local port for --gui (default: 8765).",
+    )
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="With --gui, start the local server without opening a browser tab automatically.",
+    )
     parser.add_argument(
         "-n",
         "--count",
@@ -463,17 +502,93 @@ def _clean_existing_folder(
     return removed
 
 
-def run_pipeline(args: argparse.Namespace) -> int:
+def _normalize_argv(argv: Sequence[str] | None) -> list[str]:
+    """Normalize friendly single-dash multi-letter aliases like ``-ban`` -> ``--ban``."""
+    raw = list(sys.argv[1:] if argv is None else argv)
+    normalized: list[str] = []
+    for tok in raw:
+        if tok == "-ban":
+            normalized.append("--ban")
+        elif tok == "-gui":
+            normalized.append("--gui")
+        else:
+            normalized.append(tok)
+    return normalized
+
+
+def run_ban_command(args: argparse.Namespace) -> int:
+    """Handle ``-ban`` / ``--ban`` CLI invocations."""
+    ban_tokens = list(args.ban or [])
+    if args.query:
+        subject = args.query
+        index_tokens = ban_tokens
+    else:
+        if len(ban_tokens) < 2:
+            print(
+                "Error: --ban requires a folder/subject name and at least one image number "
+                "(e.g. -ban 'facial' 12, 15, 17).",
+                file=sys.stderr,
+            )
+            return 2
+        subject = ban_tokens[0]
+        index_tokens = ban_tokens[1:]
+
+    try:
+        indices = parse_ban_indices(index_tokens)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    folder_name = args.folder or slugify_folder_name(subject)
+    target_dir = args.out_dir / folder_name
+    if not target_dir.is_dir():
+        print(f"Error: folder {target_dir}/ does not exist.", file=sys.stderr)
+        return 1
+
+    banned_files, missing = ban_indices_in_folder(target_dir, indices)
+    for name in banned_files:
+        print(f"Banned & removed {target_dir / name}")
+    if missing:
+        missing_str = ", ".join(str(m) for m in missing)
+        print(f"Warning: image number(s) not found in {target_dir}/: {missing_str}", file=sys.stderr)
+    total_banned = len(load_banned_entries(target_dir))
+    print(f"Updated {target_dir / '_banned.json'} ({total_banned} banned image(s) total).")
+    return 0 if banned_files else 1
+
+
+def run_pipeline(
+    args: argparse.Namespace,
+    *,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> int:
+    def _emit(event_type: str, **payload: Any) -> None:
+        if on_event is not None:
+            try:
+                on_event({"type": event_type, **payload})
+            except Exception:
+                pass
+
+    def _is_cancelled() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
+
+    if not args.query or not str(args.query).strip():
+        print("Error: query is required (or pass --gui or -ban).", file=sys.stderr)
+        _emit("error", message="Query is required.")
+        return 2
     if args.count <= 0:
         print("Error: --count must be at least 1.", file=sys.stderr)
+        _emit("error", message="--count must be at least 1.")
         return 2
     if args.workers is not None and args.workers <= 0:
         print("Error: --workers must be at least 1.", file=sys.stderr)
+        _emit("error", message="--workers must be at least 1.")
         return 2
 
     folder_name = args.folder or slugify_folder_name(args.query)
     target_dir = args.out_dir / folder_name
     target_dir.mkdir(parents=True, exist_ok=True)
+    _emit("start", folder=folder_name, target_dir=str(target_dir), target=args.count)
 
     judge: LocalVLJudge | None = None
     active_model: str | None = None
@@ -487,6 +602,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         if not args.keep_loaded and active_model:
             if judge.unload():
                 print(f"Unloaded {active_model} from Ollama VRAM.")
+                _emit("log", message=f"Unloaded {active_model} from Ollama VRAM.")
         judge.close()
 
     auto_pull = not args.no_pull
@@ -503,9 +619,11 @@ def run_pipeline(args: argparse.Namespace) -> int:
             active_model = judge.resolve_model()
         except VLMConnectionError as exc:
             print(f"Error: {exc}", file=sys.stderr)
+            _emit("error", message=str(exc))
             _cleanup_judge()
             return 1
         print(f"Using local VLM: {active_model} ({args.api_base})")
+        _emit("log", message=f"Using local VLM: {active_model}")
     else:
         print("VLM filtering disabled (--no-vl): saving valid non-duplicate images.")
 
@@ -568,14 +686,30 @@ def run_pipeline(args: argparse.Namespace) -> int:
         print(f"  Orientation: {subject_spec.orientation_rule}")
         if subject_spec.exclude_lookalikes:
             print(f"  Exclusions:  {subject_spec.exclude_lookalikes}")
+        _emit(
+            "spec",
+            mode=mode_label,
+            description=subject_spec.visual_description,
+            orientation=subject_spec.orientation_rule,
+            exclusions=subject_spec.exclude_lookalikes,
+            subject_type=subject_spec.subject_type,
+            gender=subject_spec.gender,
+        )
+
+    if _is_cancelled():
+        _cleanup_judge()
+        _emit("done", cancelled=True, saved=0, total=len(load_existing_hashes(target_dir)[0]), target=args.count)
+        return 130
 
     if args.clean_existing and judge is not None:
         try:
             removed = _clean_existing_folder(target_dir, judge, args, subject_spec)
             if removed:
                 print(f"Removed {removed} non-conforming existing image(s) from {target_dir}/.")
+                _emit("log", message=f"Cleaned {removed} non-conforming existing image(s).")
         except VLMConnectionError as exc:
             print(f"Error communicating with VLM while cleaning existing files: {exc}", file=sys.stderr)
+            _emit("error", message=str(exc))
             _cleanup_judge()
             return 1
         except KeyboardInterrupt:
@@ -584,13 +718,26 @@ def run_pipeline(args: argparse.Namespace) -> int:
             return 130
 
     seen_sha256, seen_dhashes = load_existing_hashes(target_dir)
+    banned_sha256, banned_dhashes = load_banned_hashes(target_dir)
     existing_count = len(seen_sha256)
+    if banned_sha256:
+        _emit("log", message=f"Loaded {len(banned_sha256)} banned image hash(es) for {folder_name}/.")
     if existing_count >= args.count:
         print(
             f"Folder {target_dir} already contains {existing_count} images "
             f"(target: {args.count}). Nothing to do."
         )
         _cleanup_judge()
+        _emit(
+            "done",
+            cancelled=False,
+            saved=0,
+            total=existing_count,
+            target=args.count,
+            inspected=0,
+            skipped=0,
+            rejected=0,
+        )
         return 0
 
     needed = args.count - existing_count
@@ -645,6 +792,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
     backend_cold_queries: dict[str, int] = {}
 
     def _is_duplicate(img: DownloadedImage) -> str | None:
+        if is_banned_image(img.sha256, img.dhash, banned_sha256, banned_dhashes):
+            return "banned image"
         if img.sha256 in seen_sha256 or img.sha256 in inflight_sha256:
             return "exact duplicate"
         if any(hamming_distance(img.dhash, prev) <= 4 for prev in seen_dhashes):
@@ -660,8 +809,27 @@ def run_pipeline(args: argparse.Namespace) -> int:
             print(f"  [{pos}] SKIP   ({reason}) {cand.url}")
         if args.save_report:
             report_entries.append({"url": cand.url, "status": "skipped", "reason": reason})
+        _emit(
+            "stats",
+            inspected=inspected,
+            skipped=skipped,
+            rejected=rejected,
+            saved=saved,
+            total=existing_count + saved,
+            target=args.count,
+            log=f"[{pos}] SKIP ({reason})" if args.verbose else None,
+        )
 
-    def _save_approved(pos: int, cand: ImageCandidate, img: DownloadedImage, verdict_info: str) -> None:
+    def _save_approved(
+        pos: int,
+        cand: ImageCandidate,
+        img: DownloadedImage,
+        verdict_info: str,
+        *,
+        score: int | None = None,
+        desc_score: int | None = None,
+        reason: str = "",
+    ) -> None:
         nonlocal next_idx, saved
         filename = f"{next_idx:03d}_{img.sha256[:8]}{img.extension}"
         out_path = target_dir / filename
@@ -686,9 +854,28 @@ def run_pipeline(args: argparse.Namespace) -> int:
                     "status": "kept",
                     "width": img.width,
                     "height": img.height,
+                    "score": score,
+                    "desc_score": desc_score,
+                    "reason": reason,
                     "info": verdict_info,
                 }
             )
+        _emit(
+            "saved",
+            folder=folder_name,
+            file=filename,
+            width=img.width,
+            height=img.height,
+            score=score,
+            desc_score=desc_score,
+            reason=reason or verdict_info,
+            saved=saved,
+            total=total_now,
+            target=args.count,
+            inspected=inspected,
+            skipped=skipped,
+            rejected=rejected,
+        )
 
     try:
         candidate_stream = iter_search_images(
@@ -783,7 +970,9 @@ def run_pipeline(args: argparse.Namespace) -> int:
                         if cand.backend and cand.backend != last_seen_backend:
                             if last_seen_backend:
                                 print(f"  Switching search source -> {cand.backend}")
+                                _emit("log", message=f"Switching search source -> {cand.backend}")
                             last_seen_backend = cand.backend
+                            _emit("source", backend=cand.backend)
                         inspected += 1
                         pos = inspected
                         fut = dl_pool.submit(
@@ -821,12 +1010,15 @@ def run_pipeline(args: argparse.Namespace) -> int:
                         vl_futures[fut] = (pos, cand, img)
 
                 _fill_downloads()
-                while saved < needed and (dl_futures or vl_futures or ready_queue):
+                while saved < needed and not _is_cancelled() and (dl_futures or vl_futures or ready_queue):
                     _fill_vlm()
                     active: list[Future[object]] = list(dl_futures.keys()) + list(vl_futures.keys())
                     if not active:
                         break
                     done, _ = wait(active, timeout=0.5, return_when=FIRST_COMPLETED)
+                    if _is_cancelled():
+                        interrupted = True
+                        break
                     if not done:
                         continue
 
@@ -899,20 +1091,38 @@ def run_pipeline(args: argparse.Namespace) -> int:
                                             "reason": verdict.reason,
                                         }
                                     )
+                                _emit(
+                                    "stats",
+                                    inspected=inspected,
+                                    skipped=skipped,
+                                    rejected=rejected,
+                                    saved=saved,
+                                    total=existing_count + saved,
+                                    target=args.count,
+                                    log=f"[{pos}] REJECT ({flags}, score={verdict.score}/10{desc_part}) - {verdict.reason}",
+                                )
                                 _note_batch_outcome(cand, kept=False)
                                 continue
 
-                            if saved < needed:
+                            if saved < needed and not _is_cancelled():
                                 desc_part = (
                                     f", desc={verdict.desc_score}/10"
                                     if subject_spec.user_description
                                     else ""
                                 )
                                 verdict_info = f"score={verdict.score}/10{desc_part} - {verdict.reason}"
-                                _save_approved(pos, cand, img, verdict_info)
+                                _save_approved(
+                                    pos,
+                                    cand,
+                                    img,
+                                    verdict_info,
+                                    score=verdict.score,
+                                    desc_score=verdict.desc_score if subject_spec.user_description else None,
+                                    reason=verdict.reason,
+                                )
                                 _note_batch_outcome(cand, kept=True)
 
-                    if saved < needed:
+                    if saved < needed and not _is_cancelled():
                         _fill_vlm()
                         _fill_downloads()
         finally:
@@ -923,6 +1133,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         interrupted = True
     except SearchBackendError as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        _emit("error", message=str(exc))
         return 1
     finally:
         _cleanup_judge()
@@ -933,16 +1144,27 @@ def run_pipeline(args: argparse.Namespace) -> int:
         )
 
     total_final = existing_count + saved
-    if interrupted:
+    if interrupted or _is_cancelled():
         print(
             f"\nInterrupted: saved {saved} new image(s) "
             f"(checked {inspected}: {skipped} skipped, {rejected} rejected). "
             f"{target_dir}/ now has {total_final}/{args.count} images."
         )
+        _emit(
+            "done",
+            cancelled=True,
+            saved=saved,
+            total=total_final,
+            target=args.count,
+            inspected=inspected,
+            skipped=skipped,
+            rejected=rejected,
+        )
         return 130
 
     if inspected == 0:
         print("No candidate images returned by search.", file=sys.stderr)
+        _emit("error", message="No candidate images returned by search.")
         return 1
 
     print(
@@ -955,10 +1177,39 @@ def run_pipeline(args: argparse.Namespace) -> int:
             "Stopped because no more candidate images could be found before reaching target count.",
             file=sys.stderr,
         )
+    _emit(
+        "done",
+        cancelled=False,
+        saved=saved,
+        total=total_final,
+        target=args.count,
+        inspected=inspected,
+        skipped=skipped,
+        rejected=rejected,
+    )
     return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_argv(argv))
+    if args.gui:
+        from .gui import launch_gui
+
+        return launch_gui(
+            out_dir=args.out_dir,
+            api_base=args.api_base,
+            api_key=args.api_key,
+            port=args.port,
+            open_browser=not args.no_browser,
+        )
+    if args.ban is not None:
+        return run_ban_command(args)
+    if not args.query:
+        parser.error("query is required (or pass --gui or -ban <folder> <numbers...>).")
     return run_pipeline(args)
+
+
+def main_gui(argv: Sequence[str] | None = None) -> int:
+    """Console entry point for ``ref-finder-gui``."""
+    return main(["--gui", *_normalize_argv(argv)])

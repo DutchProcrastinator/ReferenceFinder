@@ -1,6 +1,6 @@
 # ReferenceFinder
 
-**ReferenceFinder** is a local Python CLI tool that scrapes image search results (with SafeSearch off by default) and filters them through a **local Vision-Language Model** so only clear, high-quality reference images with no text, a single upright subject, and minimal background clutter are saved into `./images/<query>/`.
+**ReferenceFinder** is a local Python CLI + localhost Web GUI tool that scrapes image search results (with SafeSearch off by default) and filters them through a **local Vision-Language Model** so only clear, high-quality reference images with no text, a single upright subject, and minimal background clutter are saved into `./images/<query>/`.
 
 It keeps paginating through search results and query variations until the target number of approved images (default: `20`) is saved, or no more candidate images can be found.
 
@@ -49,6 +49,14 @@ python3 ref_finder.py "facial" -d "lots of cum on face, porn" -n 20
 
 # Multi-person/scene query (auto-detects person/scene mode, or force with --scene)
 python3 ref_finder.py "bukkake" -n 20 --scene
+
+# Ban bad saved images (deletes them and records SHA-256 + dHash in ./images/facial/_banned.json so they are never processed again)
+python3 ref_finder.py -ban "facial" 12, 15, 17
+
+# Launch the local Web GUI (127.0.0.1:8765, zero extra dependencies, live auto-refreshing VRAM & gallery ban/top-up controls)
+python3 ref_finder.py --gui
+# Or if installed via pip install -e .:
+ref-finder-gui
 ```
 
 ### 4. Run Offline Tests
@@ -57,6 +65,8 @@ python3 -m unittest discover -s tests -v
 ```
 
 ### Key CLI Options
+- `--gui` / `--port` / `--no-browser`: Launch the zero-dependency local Web GUI on `127.0.0.1` (default port `8765`; live VRAM/Ollama auto-refresh, SSE progress, gallery inspection, 1-click Ban & Top Up).
+- `-b, -ban, --ban`: Permanently ban saved image numbers in a folder (e.g. `-ban "facial" 12, 15, 17` or `"facial" -ban 12,15,17`), deleting the files and writing SHA-256 + perceptual `dHash` entries into `./images/<folder>/_banned.json` so exact and near-duplicate re-uploads are skipped before VLM inference.
 - `-n, --count`: Target approved image count (default: `20`).
 - `-o, --out-dir`: Parent directory for curated subject folders (default: `./images`, saving into `./images/<query>/`).
 - `--no-bg`: Require plain/white/transparent/uniform backgrounds with zero clutter.
@@ -86,15 +96,17 @@ ReferenceFinder/
 ├── README.md                         # Project overview, setup/CLI usage, and architecture map
 ├── TASKS.md                          # Live work tracker (focus, next steps, bugs, recently completed)
 ├── DECISIONS.md                      # Lightweight Architecture Decision Record (ADR) log
-├── pyproject.toml                    # Package metadata, Python >=3.10 requirement, and `ref-finder` console script
+├── pyproject.toml                    # Package metadata, Python >=3.10 requirement, and `ref-finder` / `ref-finder-gui` scripts
 ├── requirements.txt                  # Runtime dependencies (`ddgs`, `httpx`, `pillow`)
 ├── ref_finder.py                     # Executable CLI wrapper delegating to `reference_finder.cli:main`
 ├── reference_finder/
 │   ├── __init__.py                   # Package marker and version/export namespace
-│   ├── cli.py                        # Argument parsing, `--clean-existing` audit, and main collection loop
-│   ├── describer.py                  # Small-model `SubjectSpec` generator with Ollama VRAM unload (`keep_alive: 0`)
+│   ├── banlist.py                    # Persistent per-folder `_banned.json` store (SHA-256 + perceptual dHash) and index parser
+│   ├── cli.py                        # Argument parsing, `-ban` command, `--clean-existing` audit, and main collection loop
+│   ├── describer.py                  # Upfront `SubjectSpec` generator (reuses active VL model or unloads `--desc-model`)
 │   ├── downloader.py                 # HTTP image fetching, Pillow validation, SHA-256 + dHash dedup, preview encoding
-│   ├── llm_utils.py                  # Local model discovery, Ollama `/api/tags` & `/api/pull`, unload, JSON/refusal parsing
+│   ├── gui.py                        # Zero-dependency localhost Web GUI (`ThreadingHTTPServer` + SSE, auto-refreshing VRAM, gallery ban/top-up)
+│   ├── llm_utils.py                  # Local model discovery, Ollama `/api/tags` & `/api/pull`, unload, VRAM detection, JSON/refusal parsing
 │   ├── search.py                     # Breadth-first multi-source stream (DuckDuckGo, Bing, Openverse, Wikimedia) with adaptive switchover
 │   └── vl_judge.py                   # OpenAI-compatible local VLM judge enforcing strict visual acceptance rules
 └── tests/

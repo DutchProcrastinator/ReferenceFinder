@@ -7,13 +7,14 @@ from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
 import httpx
 from PIL import Image, ImageDraw
 
-from reference_finder import cli, describer, downloader, llm_utils, search, vl_judge
+from reference_finder import banlist, cli, describer, downloader, gui, llm_utils, search, vl_judge
 
 
 def make_png_bytes(
@@ -1244,6 +1245,198 @@ class LLMUtilsTests(unittest.TestCase):
             llm_utils.recommend_vlm_workers(llm_utils.VRAMInfo(24576, 8192, 16384, "test")),
             3,
         )
+
+
+class BanlistTests(unittest.TestCase):
+    def test_parse_ban_indices_formats(self) -> None:
+        self.assertEqual(banlist.parse_ban_indices(["12,", "15,", "17"]), [12, 15, 17])
+        self.assertEqual(banlist.parse_ban_indices(["12,15,17"]), [12, 15, 17])
+        self.assertEqual(banlist.parse_ban_indices(["12", "15", "12", "17"]), [12, 15, 17])
+        with self.assertRaises(ValueError):
+            banlist.parse_ban_indices(["0"])
+        with self.assertRaises(ValueError):
+            banlist.parse_ban_indices(["abc"])
+
+    def test_cli_ban_syntax_deletes_images_and_skips_in_future_runs(self) -> None:
+        img_a = make_png_bytes(500, 500, pattern=0)
+        img_b = make_png_bytes(500, 500, pattern=1)
+        img_c = make_png_bytes(500, 500, pattern=2)
+        # Re-encoded copy of img_a (different bytes / SHA-256, identical perceptual dHash).
+        with Image.open(BytesIO(img_a)) as im:
+            buf = BytesIO()
+            im.save(buf, format="JPEG", quality=92)
+            img_a_reencoded = buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_root = Path(tmp)
+            folder = out_root / "facial"
+            folder.mkdir(parents=True)
+            (folder / "001_aaaa1111.png").write_bytes(img_a)
+            (folder / "002_bbbb2222.png").write_bytes(img_b)
+            (folder / "003_cccc3333.png").write_bytes(img_c)
+
+            out_buf = StringIO()
+            with redirect_stdout(out_buf):
+                rc = cli.main(["-ban", "facial", "1,", "3", "-o", str(out_root)])
+            self.assertEqual(rc, 0)
+            self.assertFalse((folder / "001_aaaa1111.png").exists())
+            self.assertTrue((folder / "002_bbbb2222.png").exists())
+            self.assertFalse((folder / "003_cccc3333.png").exists())
+
+            entries = banlist.load_banned_entries(folder)
+            self.assertEqual(len(entries), 2)
+            self.assertEqual({e["file"] for e in entries}, {"001_aaaa1111.png", "003_cccc3333.png"})
+
+            # Also verify query-first syntax: "facial" -ban 2
+            out_buf2 = StringIO()
+            with redirect_stdout(out_buf2):
+                rc2 = cli.main(["facial", "-ban", "2", "-o", str(out_root)])
+            self.assertEqual(rc2, 0)
+            self.assertFalse((folder / "002_bbbb2222.png").exists())
+            self.assertEqual(len(banlist.load_banned_entries(folder)), 3)
+
+            # Future run must skip exact AND near-duplicate (re-encoded) banned images before VLM.
+            img_fresh = make_png_bytes(500, 500, pattern=3)
+
+            def dl_handler(request: httpx.Request) -> httpx.Response:
+                mapping = {
+                    "/banned_exact.png": img_a,
+                    "/banned_reencoded.jpg": img_a_reencoded,
+                    "/fresh.png": img_fresh,
+                }
+                content = mapping.get(request.url.path)
+                if content is None:
+                    return httpx.Response(404)
+                ctype = "image/jpeg" if request.url.path.endswith(".jpg") else "image/png"
+                return httpx.Response(200, headers={"content-type": ctype}, content=content)
+
+            candidates = [
+                search.ImageCandidate(url="https://example.com/banned_exact.png"),
+                search.ImageCandidate(url="https://example.com/banned_reencoded.jpg"),
+                search.ImageCandidate(url="https://example.com/fresh.png"),
+            ]
+            spec = describer.fallback_subject_spec("facial", allow_people=True)
+            verdict_ok = vl_judge.VLVerdict(True, True, False, True, True, True, True, 9, "fresh ok")
+
+            run_buf = StringIO()
+            with (
+                redirect_stdout(run_buf),
+                patch("reference_finder.cli.iter_search_images", return_value=iter(candidates)),
+                patch(
+                    "reference_finder.cli.httpx.Client",
+                    return_value=httpx.Client(transport=httpx.MockTransport(dl_handler)),
+                ),
+                patch("reference_finder.cli.LocalVLJudge.resolve_model", return_value="qwen3-vl-abliterated"),
+                patch("reference_finder.cli.LocalVLJudge.unload", return_value=True),
+                patch("reference_finder.cli.generate_subject_spec", return_value=spec),
+                patch("reference_finder.cli.LocalVLJudge.evaluate", return_value=verdict_ok) as eval_mock,
+            ):
+                rc_run = cli.main(["facial", "-n", "1", "-o", str(out_root), "--workers", "1", "-v"])
+
+            self.assertEqual(rc_run, 0)
+            # Only the 1 fresh image should reach the VLM judge; both banned variants are skipped pre-VLM.
+            self.assertEqual(eval_mock.call_count, 1)
+            self.assertIn("banned image", run_buf.getvalue())
+            saved_imgs = [p for p in folder.iterdir() if p.suffix.lower() in banlist.IMAGE_EXTENSIONS]
+            self.assertEqual(len(saved_imgs), 1)
+
+
+class GUITests(unittest.TestCase):
+    def test_gui_state_and_http_endpoints(self) -> None:
+        img_1 = make_png_bytes(500, 500, pattern=0)
+        img_2 = make_png_bytes(500, 500, pattern=1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_root = Path(tmp)
+            folder = out_root / "dildo"
+            folder.mkdir(parents=True)
+            (folder / "001_first.png").write_bytes(img_1)
+            (folder / "002_second.png").write_bytes(img_2)
+            (folder / "_report.json").write_text(
+                json.dumps([{"status": "kept", "file": "001_first.png", "score": 9, "reason": "clean"}]),
+                encoding="utf-8",
+            )
+
+            # Path traversal and non-image deletion must be rejected.
+            state = gui.GUIState(out_dir=out_root)
+            self.assertIsNone(gui._safe_child(out_root, "..", "etc"))
+            self.assertIsNone(state.ban_image("dildo", "_report.json"))
+            self.assertIsNone(state.delete_image("dildo", "_report.json"))
+
+            fake_vram = llm_utils.VRAMInfo(24576, 8192, 16384, "mock")
+            with (
+                patch("reference_finder.gui.detect_gpu_vram", return_value=fake_vram),
+                patch("reference_finder.gui._query_ollama_ps", return_value=(True, ["qwen3-vl:8b"])),
+            ):
+                status = state.get_status()
+                self.assertEqual(status["vram"]["total_mb"], 24576)
+                self.assertEqual(status["recommended_workers"], 3)
+                self.assertTrue(status["ollama_running"])
+                self.assertEqual(status["loaded_models"], ["qwen3-vl:8b"])
+
+            # Spin up the real stdlib HTTP server on an ephemeral loopback port.
+            server, srv_state = gui.create_gui_server(out_dir=out_root, port=0)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{port}"
+            try:
+                with (
+                    patch("reference_finder.gui.detect_gpu_vram", return_value=fake_vram),
+                    patch("reference_finder.gui._query_ollama_ps", return_value=(True, ["qwen3-vl:8b"])),
+                    httpx.Client(timeout=5.0) as client,
+                ):
+                    r_home = client.get(f"{base}/")
+                    self.assertEqual(r_home.status_code, 200)
+                    self.assertIn("ReferenceFinder", r_home.text)
+
+                    r_status = client.get(f"{base}/api/status")
+                    self.assertEqual(r_status.status_code, 200)
+                    self.assertEqual(r_status.json()["vram"]["free_mb"], 16384)
+
+                    r_folders = client.get(f"{base}/api/folders")
+                    self.assertEqual(r_folders.status_code, 200)
+                    self.assertEqual(r_folders.json()["folders"][0]["name"], "dildo")
+                    self.assertEqual(r_folders.json()["folders"][0]["image_count"], 2)
+
+                    r_imgs = client.get(f"{base}/api/folders/dildo/images")
+                    self.assertEqual(r_imgs.status_code, 200)
+                    imgs_payload = r_imgs.json()["images"]
+                    self.assertEqual(len(imgs_payload), 2)
+                    self.assertEqual(imgs_payload[0]["score"], 9)
+
+                    r_file = client.get(f"{base}/images/dildo/001_first.png")
+                    self.assertEqual(r_file.status_code, 200)
+                    self.assertEqual(r_file.content, img_1)
+
+                    r_trav = client.get(f"{base}/images/dildo/_report.json")
+                    self.assertEqual(r_trav.status_code, 404)
+
+                    r_ban = client.post(
+                        f"{base}/api/folders/dildo/ban",
+                        json={"filename": "001_first.png"},
+                    )
+                    self.assertEqual(r_ban.status_code, 200)
+                    self.assertEqual(r_ban.json()["banned_count"], 1)
+                    self.assertEqual(r_ban.json()["remaining"], 1)
+                    self.assertFalse((folder / "001_first.png").exists())
+
+                    r_del = client.post(
+                        f"{base}/api/folders/dildo/delete",
+                        json={"filename": "002_second.png"},
+                    )
+                    self.assertEqual(r_del.status_code, 200)
+                    self.assertEqual(r_del.json()["remaining"], 0)
+                    self.assertFalse((folder / "002_second.png").exists())
+
+                    r_clear = client.post(f"{base}/api/folders/dildo/clear-bans")
+                    self.assertEqual(r_clear.status_code, 200)
+                    self.assertEqual(r_clear.json()["cleared"], 1)
+                    self.assertEqual(banlist.load_banned_entries(folder), [])
+            finally:
+                srv_state.stop_run()
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

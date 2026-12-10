@@ -18,3 +18,5 @@ dist/
 images/
 _report.json
 **/_report.json
+_banned.json
+**/_banned.json
