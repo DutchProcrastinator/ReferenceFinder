@@ -795,9 +795,22 @@ GUI_HTML = r"""<!DOCTYPE html>
     .modal-foot { border-bottom: 0; border-top: 1px solid var(--border); flex-wrap: wrap; }
     .modal-body {
       background: var(--card-alt); display: flex; align-items: center; justify-content: center;
-      overflow: auto; padding: 14px; flex: 1;
+      overflow: auto; padding: 14px 56px; flex: 1; position: relative; min-height: 260px;
     }
     .modal-body img { max-width: 100%; max-height: 68vh; object-fit: contain; }
+    .lb-nav {
+      position: absolute; top: 50%; transform: translateY(-50%);
+      width: 40px; height: 56px; border-radius: 10px;
+      border: 1px solid var(--border); background: rgba(15, 17, 23, 0.72); color: #fff;
+      font-size: 22px; line-height: 1; cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      transition: background .15s ease, opacity .15s ease;
+      user-select: none;
+    }
+    .lb-nav:hover:not(:disabled) { background: var(--primary); border-color: var(--primary); }
+    .lb-nav:disabled { opacity: 0.28; cursor: not-allowed; }
+    .lb-prev { left: 10px; }
+    .lb-next { right: 10px; }
   </style>
 </head>
 <body>
@@ -985,10 +998,17 @@ GUI_HTML = r"""<!DOCTYPE html>
   <div id="lightbox" class="modal-bg hidden">
     <div class="modal">
       <div class="modal-head">
-        <span id="lb-title" class="mono" style="font-size:12px;font-weight:600;"></span>
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+          <span id="lb-title" class="mono" style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+          <span id="lb-pos" class="pill mono" style="padding:2px 8px;font-size:11px;flex-shrink:0;"></span>
+        </div>
         <button id="lb-close" type="button" class="btn btn-sm">✕ Close</button>
       </div>
-      <div class="modal-body"><img id="lb-img" alt="" /></div>
+      <div class="modal-body">
+        <button id="lb-prev" type="button" class="lb-nav lb-prev" title="Previous image (←)" aria-label="Previous image">&#8249;</button>
+        <img id="lb-img" alt="" />
+        <button id="lb-next" type="button" class="lb-nav lb-next" title="Next image (→)" aria-label="Next image">&#8250;</button>
+      </div>
       <div class="modal-foot">
         <div style="font-size:12px;">
           <div id="lb-meta" class="mono" style="color:var(--muted);"></div>
@@ -1010,6 +1030,8 @@ GUI_HTML = r"""<!DOCTYPE html>
     let currentBanned = 0;
     let isRunning = false;
     let lightboxFile = null;
+    let lightboxIndex = -1;
+    let removingImage = false;
 
     function slugify(s) {
       return (s || '').trim().toLowerCase().replace(/[^\w\s-]/g, '').replace(/[-\s]+/g, '_').replace(/^_+|_+$/g, '') || 'references';
@@ -1144,6 +1166,13 @@ GUI_HTML = r"""<!DOCTYPE html>
         const data = await res.json();
         currentImages = data.images || [];
         currentBanned = data.banned_count || 0;
+        if (lightboxFile) {
+          const syncedIdx = currentImages.findIndex(x => x.file === lightboxFile);
+          if (syncedIdx >= 0) {
+            lightboxIndex = syncedIdx;
+            updateLightboxNav();
+          }
+        }
         renderGallery();
       } catch (_) {}
     }
@@ -1208,7 +1237,22 @@ GUI_HTML = r"""<!DOCTYPE html>
       });
     }
 
-    function openLightbox(img) {
+    function updateLightboxNav() {
+      const total = currentImages.length;
+      $('lb-pos').textContent = (lightboxIndex >= 0 && total > 0) ? `${lightboxIndex + 1} / ${total}` : '';
+      const disabled = total <= 1;
+      $('lb-prev').disabled = disabled;
+      $('lb-next').disabled = disabled;
+    }
+
+    function openLightboxAt(index) {
+      if (!currentImages.length) {
+        closeLightbox();
+        return;
+      }
+      const clamped = ((index % currentImages.length) + currentImages.length) % currentImages.length;
+      const img = currentImages[clamped];
+      lightboxIndex = clamped;
       lightboxFile = img.file;
       $('lb-title').textContent = `${currentFolder}/${img.file}`;
       $('lb-img').src = img.url;
@@ -1217,38 +1261,61 @@ GUI_HTML = r"""<!DOCTYPE html>
       const ds = img.desc_score != null ? ` · desc=${img.desc_score}/10` : '';
       $('lb-meta').textContent = `${dims}${sc}${ds}`;
       $('lb-reason').textContent = img.reason || '';
+      updateLightboxNav();
       $('lightbox').classList.remove('hidden');
+    }
+
+    function openLightbox(img) {
+      const idx = currentImages.findIndex(x => x.file === img.file);
+      openLightboxAt(idx >= 0 ? idx : 0);
+    }
+
+    function stepLightbox(delta) {
+      if (lightboxFile === null || currentImages.length <= 1) return;
+      const curIdx = currentImages.findIndex(x => x.file === lightboxFile);
+      const baseIdx = curIdx >= 0 ? curIdx : Math.max(0, lightboxIndex);
+      openLightboxAt(baseIdx + delta);
     }
 
     function closeLightbox() {
       lightboxFile = null;
+      lightboxIndex = -1;
       $('lightbox').classList.add('hidden');
     }
 
+    async function removeImage(filename, action) {
+      if (!currentFolder || removingImage) return;
+      removingImage = true;
+      try {
+        const wasInLightbox = (lightboxFile === filename);
+        const prevIdx = currentImages.findIndex(x => x.file === filename);
+        const res = await fetch(`/api/folders/${encodeURIComponent(currentFolder)}/${action}`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({filename}),
+        });
+        if (!res.ok) return;
+        await loadFolderImages(currentFolder);
+        await refreshFolders(false);
+        if (wasInLightbox) {
+          if (!currentImages.length) {
+            closeLightbox();
+          } else {
+            const nextIdx = Math.min(Math.max(0, prevIdx), currentImages.length - 1);
+            openLightboxAt(nextIdx);
+          }
+        }
+      } finally {
+        removingImage = false;
+      }
+    }
+
     async function banImage(filename) {
-      if (!currentFolder) return;
-      const res = await fetch(`/api/folders/${encodeURIComponent(currentFolder)}/ban`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({filename}),
-      });
-      if (!res.ok) return;
-      if (lightboxFile === filename) closeLightbox();
-      await loadFolderImages(currentFolder);
-      await refreshFolders(false);
+      await removeImage(filename, 'ban');
     }
 
     async function deleteImage(filename) {
-      if (!currentFolder) return;
-      const res = await fetch(`/api/folders/${encodeURIComponent(currentFolder)}/delete`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({filename}),
-      });
-      if (!res.ok) return;
-      if (lightboxFile === filename) closeLightbox();
-      await loadFolderImages(currentFolder);
-      await refreshFolders(false);
+      await removeImage(filename, 'delete');
     }
 
     async function startRun(cleanExisting = false) {
@@ -1369,9 +1436,26 @@ GUI_HTML = r"""<!DOCTYPE html>
     });
     $('btn-theme').addEventListener('click', () => document.documentElement.classList.toggle('light'));
     $('lb-close').addEventListener('click', closeLightbox);
+    $('lb-prev').addEventListener('click', (e) => { e.stopPropagation(); stepLightbox(-1); });
+    $('lb-next').addEventListener('click', (e) => { e.stopPropagation(); stepLightbox(1); });
     $('lightbox').addEventListener('click', (e) => { if (e.target.id === 'lightbox') closeLightbox(); });
     $('lb-ban').addEventListener('click', () => { if (lightboxFile) banImage(lightboxFile); });
     $('lb-delete').addEventListener('click', () => { if (lightboxFile) deleteImage(lightboxFile); });
+    document.addEventListener('keydown', (e) => {
+      if (lightboxFile === null) return;
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        stepLightbox(-1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        stepLightbox(1);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeLightbox();
+      }
+    });
 
     // Init + live 2.5s auto-refresh for VRAM & Ollama status
     updateCLIPreview();

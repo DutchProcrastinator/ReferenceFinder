@@ -1389,6 +1389,10 @@ class GUITests(unittest.TestCase):
                     r_home = client.get(f"{base}/")
                     self.assertEqual(r_home.status_code, 200)
                     self.assertIn("ReferenceFinder", r_home.text)
+                    self.assertIn("lb-prev", r_home.text)
+                    self.assertIn("lb-next", r_home.text)
+                    self.assertIn("ArrowLeft", r_home.text)
+                    self.assertIn("ArrowRight", r_home.text)
 
                     r_status = client.get(f"{base}/api/status")
                     self.assertEqual(r_status.status_code, 200)
