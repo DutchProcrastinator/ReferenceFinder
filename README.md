@@ -30,28 +30,28 @@ pip install -r requirements.txt
 
 ### 3. Run Examples
 ```bash
-# Default run: auto-pulls missing Ollama models, describes subject, and saves 20 clean upright images into ./images/dildo/
-python3 ref_finder.py "dildo" -n 20 --no-bg
+# Default run: auto-pulls missing Ollama models, describes subject, and saves 20 clean upright images into ./images/coffee mug/
+python3 ref_finder.py "coffee mug" -n 20 --no-bg
 
 # Skip the small upfront describer model
-python3 ref_finder.py "dildo" -n 20 --no-bg --no-describe
+python3 ref_finder.py "coffee mug" -n 20 --no-bg --no-describe
 
 # Specify custom local models explicitly
-python3 ref_finder.py "dildo" -n 20 --no-bg \
+python3 ref_finder.py "coffee mug" -n 20 --no-bg \
   --desc-model qwen3:1.7b \
   --model huihui_ai/qwen3-vl-abliterated:8b-instruct
 
-# Re-verify existing images in ./images/dildo/ (deletes failing files) and top back up to 20
-python3 ref_finder.py "dildo" -n 20 --no-bg --clean-existing
+# Re-verify existing images in ./images/coffee mug/ (deletes failing files) and top back up to 20
+python3 ref_finder.py "coffee mug" -n 20 --no-bg --clean-existing
 
-# Disambiguate an ambiguous query -> still saves into ./images/facial/ while searching & judging with the clarified meaning
-python3 ref_finder.py "facial" -d "lots of cum on face, porn" -n 20
+# Disambiguate an ambiguous query -> still saves into ./images/apple/ while searching & judging with the clarified meaning
+python3 ref_finder.py "apple" -d "red gala apple fruit, whole" -n 20
 
 # Multi-person/scene query (auto-detects person/scene mode, or force with --scene)
-python3 ref_finder.py "bukkake" -n 20 --scene
+python3 ref_finder.py "street market" -n 20 --scene
 
-# Ban bad saved images (deletes them and records SHA-256 + dHash in ./images/facial/_banned.json so they are never processed again)
-python3 ref_finder.py -ban "facial" 12, 15, 17
+# Ban bad saved images (deletes them and records SHA-256 + dHash in ./images/apple/_banned.json so they are never processed again)
+python3 ref_finder.py -ban "apple" 12, 15, 17
 
 # Launch the local Web GUI (127.0.0.1:8765, zero extra dependencies, live auto-refreshing VRAM & gallery ban/top-up controls)
 python3 ref_finder.py --gui
@@ -66,7 +66,7 @@ python3 -m unittest discover -s tests -v
 
 ### Key CLI Options
 - `--gui` / `--port` / `--no-browser`: Launch the zero-dependency local Web GUI on `127.0.0.1` (default port `8765`; 2.5s auto-refreshing VRAM/Ollama status, SSE progress, gallery lightbox with `←`/`→` navigation and auto-advance on Ban/Delete, and Top Up).
-- `-b, -ban, --ban`: Permanently ban saved image numbers in a folder (e.g. `-ban "facial" 12, 15, 17` or `"facial" -ban 12,15,17`), deleting the files and writing SHA-256 + perceptual `dHash` entries into `./images/<folder>/_banned.json` so exact and near-duplicate re-uploads are skipped before VLM inference.
+- `-b, -ban, --ban`: Permanently ban saved image numbers in a folder (e.g. `-ban "apple" 12, 15, 17` or `"apple" -ban 12,15,17`), deleting the files and writing SHA-256 + perceptual `dHash` entries into `./images/<folder>/_banned.json` so exact and near-duplicate re-uploads are skipped before VLM inference.
 - `-n, --count`: Target approved image count (default: `20`).
 - `-o, --out-dir`: Parent directory for curated subject folders (default: `./images`, saving into `./images/<query>/`).
 - `--no-bg`: Require plain/white/transparent/uniform backgrounds with zero clutter.
@@ -75,7 +75,7 @@ python3 -m unittest discover -s tests -v
 - `--scene`: Force `person_or_scene` mode (allows people and multiple subjects, uses natural photo queries instead of white-background product queries; also auto-detected for human/action queries).
 - `-g, --gender`: Target subject gender for `person_or_scene` queries: `female` *(default)*, `male`, `trans-woman` *(alias: `trans-female`)*, `trans-man` *(alias: `trans-male`)*, or `any` *(alias: `both`)*. Automatically ignored for object-only queries.
 - `--orientation`: Override expected upright orientation rule (default: top/tip at top, base/bottom at bottom).
-- `-d, --description`: Clarify what an ambiguous query means (e.g. `-d "lots of cum on face, porn"`); feeds into the describer to steer **both** search queries (skipping the bare ambiguous term) and VLM judging while keeping the folder named after `query`.
+- `-d, --description`: Clarify what an ambiguous query means (e.g. `-d "red gala apple fruit, whole"`); feeds into the describer to steer **both** search queries (skipping the bare ambiguous term) and VLM judging while keeping the folder named after `query`.
 - `--desc-model` / `--no-describe`: Use a separate describer model (auto-unloaded after describing) or disable the upfront description step (by default, the active VL model generates it).
 - `--exclude`: Add extra lookalikes or unwanted variants to reject (supplements the describer's automatic lookalike exclusions, e.g. `--exclude "vibrators, buttons, cords"`).
 - `--no-pull`: Disable automatic Ollama model pulling.
