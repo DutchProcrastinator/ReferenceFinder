@@ -1756,6 +1756,79 @@ class FavoritesTests(unittest.TestCase):
         prompt = build_judge_prompt("furry", subject_spec=spec)
         self.assertIn("Illustrated, drawn, anime, or digital artwork is EXPECTED", prompt)
 
+    def test_gui_rejected_import_and_clear_folder(self) -> None:
+        from reference_finder.gui import GUIState, _make_handler
+        from http.server import ThreadingHTTPServer
+        import io
+        import threading
+
+        def _img_bytes(color: tuple[int, int, int]) -> bytes:
+            buf = io.BytesIO()
+            Image.new("RGB", (420, 420), color=color).save(buf, format="JPEG")
+            return buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            folder = out_dir / "apple"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "001.jpg").write_bytes(_img_bytes((40, 40, 40)))
+            (folder / "_banned.json").write_text("[]", encoding="utf-8")
+            (folder / "_favorites.json").write_text('[{"file": "001.jpg"}]', encoding="utf-8")
+
+            rej_dir = folder / "_rejected"
+            rej_dir.mkdir(parents=True, exist_ok=True)
+            (rej_dir / "rej_abc.jpg").write_bytes(_img_bytes((90, 90, 90)))
+            (rej_dir / "_meta.json").write_text(
+                json.dumps({"rej_abc.jpg": {"flags": "text", "score": 4, "reason": "has watermark"}}),
+                encoding="utf-8",
+            )
+
+            state = GUIState(out_dir=out_dir)
+            server = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(state))
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{port}"
+                with httpx.Client(timeout=5.0) as client:
+                    r_imgs = client.get(f"{base}/api/folders/apple/images")
+                    self.assertEqual(r_imgs.status_code, 200)
+                    self.assertEqual(r_imgs.json()["rejected_count"], 1)
+
+                    r_rej = client.get(f"{base}/api/folders/apple/rejected")
+                    self.assertEqual(r_rej.status_code, 200)
+                    self.assertEqual(len(r_rej.json()["images"]), 1)
+                    self.assertEqual(r_rej.json()["images"][0]["flags"], "text")
+
+                    r_raw = client.get(f"{base}/rejected/apple/rej_abc.jpg")
+                    self.assertEqual(r_raw.status_code, 200)
+
+                    r_imp = client.post(
+                        f"{base}/api/folders/apple/rejected/import",
+                        json={"filename": "rej_abc.jpg"},
+                    )
+                    self.assertEqual(r_imp.status_code, 200)
+                    self.assertEqual(r_imp.json()["imported"], "002.jpg")
+                    self.assertEqual(r_imp.json()["results_count"], 2)
+                    self.assertEqual(r_imp.json()["rejected_count"], 0)
+                    self.assertTrue((folder / "002.jpg").is_file())
+                    self.assertFalse((rej_dir / "rej_abc.jpg").exists())
+
+                    r_clr = client.post(f"{base}/api/folders/apple/clear")
+                    self.assertEqual(r_clr.status_code, 200)
+                    self.assertEqual(r_clr.json()["deleted"], 2)
+                    self.assertFalse((folder / "001.jpg").is_file())
+                    self.assertFalse((folder / "002.jpg").is_file())
+                    self.assertFalse((folder / "_favorites.json").exists())
+                    self.assertTrue((folder / "_banned.json").is_file())
+
+                    r_clr_rej = client.post(f"{base}/api/folders/apple/rejected/clear")
+                    self.assertEqual(r_clr_rej.status_code, 200)
+                    self.assertEqual(r_clr_rej.json()["rejected_count"], 0)
+            finally:
+                server.shutdown()
+                server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

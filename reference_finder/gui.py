@@ -223,12 +223,174 @@ class GUIState:
                     "starred": path.name in starred_set,
                 }
             )
+        rejected_dir = folder / "_rejected"
+        rejected_count = (
+            sum(
+                1
+                for p in rejected_dir.iterdir()
+                if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+            )
+            if rejected_dir.is_dir()
+            else 0
+        )
         return {
             "folder": folder_name,
             "images": images,
             "banned_count": len(load_banned_entries(folder)),
             "starred_count": sum(1 for x in images if x["starred"]),
+            "rejected_count": rejected_count,
         }
+
+    def list_rejected_images(self, folder_name: str) -> dict[str, Any] | None:
+        folder = _safe_child(self.out_dir, folder_name)
+        if folder is None or not folder.is_dir():
+            return None
+        rejected_dir = folder / "_rejected"
+        if not rejected_dir.is_dir():
+            return {"folder": folder_name, "images": []}
+
+        meta_map: dict[str, dict[str, Any]] = {}
+        meta_path = rejected_dir / "_meta.json"
+        if meta_path.is_file():
+            try:
+                raw_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(raw_meta, dict):
+                    meta_map = raw_meta
+            except (OSError, json.JSONDecodeError):
+                pass
+
+        files = [
+            p
+            for p in rejected_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+        ]
+        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+
+        images: list[dict[str, Any]] = []
+        for path in files:
+            meta = meta_map.get(path.name, {})
+            if not isinstance(meta, dict):
+                meta = {}
+            width, height = meta.get("width"), meta.get("height")
+            if not isinstance(width, int) or not isinstance(height, int):
+                try:
+                    with Image.open(path) as im:
+                        width, height = im.size
+                except Exception:
+                    width, height = None, None
+            try:
+                size_bytes = path.stat().st_size
+            except OSError:
+                continue
+            images.append(
+                {
+                    "file": path.name,
+                    "url": f"/rejected/{folder_name}/{path.name}",
+                    "width": width,
+                    "height": height,
+                    "size_bytes": size_bytes,
+                    "flags": meta.get("flags") or "",
+                    "score": meta.get("score"),
+                    "desc_score": meta.get("desc_score"),
+                    "reason": meta.get("reason") or "",
+                }
+            )
+        return {"folder": folder_name, "images": images}
+
+    def import_rejected_image(self, folder_name: str, filename: str) -> dict[str, Any] | None:
+        folder = _safe_child(self.out_dir, folder_name)
+        if folder is None or not folder.is_dir():
+            return None
+        rejected_dir = folder / "_rejected"
+        rej_path = _safe_child(rejected_dir, filename)
+        if rej_path is None or not rej_path.is_file() or rej_path.suffix.lower() not in IMAGE_EXTENSIONS:
+            return None
+
+        idx = (
+            max(
+                (
+                    extract_image_index(p) or 0
+                    for p in folder.iterdir()
+                    if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+                ),
+                default=0,
+            )
+            + 1
+        )
+        new_name = f"{idx:03d}{rej_path.suffix.lower()}"
+        dest_path = folder / new_name
+        rej_path.replace(dest_path)
+
+        meta_path = rejected_dir / "_meta.json"
+        if meta_path.is_file():
+            try:
+                raw_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(raw_meta, dict) and filename in raw_meta:
+                    raw_meta.pop(filename, None)
+                    meta_path.write_text(json.dumps(raw_meta, indent=2), encoding="utf-8")
+            except (OSError, json.JSONDecodeError):
+                pass
+
+        results_count = sum(
+            1 for p in folder.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+        )
+        rejected_count = sum(
+            1 for p in rejected_dir.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+        )
+        self.broadcast(
+            {
+                "type": "log",
+                "message": f"Imported rejected image {filename} -> {folder_name}/{new_name}.",
+            }
+        )
+        return {
+            "imported": new_name,
+            "folder": folder_name,
+            "results_count": results_count,
+            "rejected_count": rejected_count,
+        }
+
+    def clear_folder(self, folder_name: str) -> dict[str, Any] | None:
+        folder = _safe_child(self.out_dir, folder_name)
+        if folder is None or not folder.is_dir():
+            return None
+        deleted = 0
+        for path in list(folder.iterdir()):
+            if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
+                path.unlink(missing_ok=True)
+                deleted += 1
+        fav_path = folder / "_favorites.json"
+        if fav_path.is_file():
+            fav_path.unlink(missing_ok=True)
+        self.broadcast(
+            {
+                "type": "log",
+                "message": f"Cleared {deleted} result image(s) from {folder_name}/.",
+            }
+        )
+        return {"folder": folder_name, "deleted": deleted, "remaining": 0}
+
+    def clear_rejected(self, folder_name: str) -> dict[str, Any] | None:
+        folder = _safe_child(self.out_dir, folder_name)
+        if folder is None or not folder.is_dir():
+            return None
+        rejected_dir = folder / "_rejected"
+        deleted = 0
+        if rejected_dir.is_dir():
+            for path in list(rejected_dir.iterdir()):
+                if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
+                    path.unlink(missing_ok=True)
+                    deleted += 1
+            meta_path = rejected_dir / "_meta.json"
+            if meta_path.is_file():
+                meta_path.unlink(missing_ok=True)
+        self.broadcast(
+            {
+                "type": "log",
+                "message": f"Cleared {deleted} rejected image(s) from {folder_name}/.",
+            }
+        )
+        return {"folder": folder_name, "deleted": deleted, "rejected_count": 0}
 
     def ban_image(self, folder_name: str, filename: str) -> dict[str, Any] | None:
         folder = _safe_child(self.out_dir, folder_name)
@@ -401,7 +563,7 @@ class GUIState:
 
         def _worker() -> None:
             try:
-                run_pipeline(args, on_event=self.broadcast, cancel_event=cancel_ev)
+                run_pipeline(args, on_event=self.broadcast, cancel_event=cancel_ev, save_rejected=True)
             except Exception as exc:
                 self.broadcast({"type": "error", "message": str(exc)})
             finally:
@@ -507,6 +669,35 @@ def _make_handler(state: GUIState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(data)
                 return
 
+            if path.startswith("/api/folders/") and path.endswith("/rejected"):
+                folder_name = unquote(path[len("/api/folders/") : -len("/rejected")]).strip("/")
+                data = state.list_rejected_images(folder_name)
+                if data is None:
+                    self._send_json({"error": "Folder not found"}, HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json(data)
+                return
+
+            if path.startswith("/rejected/"):
+                rel = unquote(path[len("/rejected/") :]).lstrip("/")
+                parts = [p for p in rel.split("/") if p]
+                if len(parts) != 2:
+                    self._send_json({"error": "Invalid image path"}, HTTPStatus.BAD_REQUEST)
+                    return
+                img_path = _safe_child(state.out_dir, parts[0], "_rejected", parts[1])
+                if img_path is None or not img_path.is_file() or img_path.suffix.lower() not in IMAGE_EXTENSIONS:
+                    self._send_json({"error": "Image not found"}, HTTPStatus.NOT_FOUND)
+                    return
+                raw = img_path.read_bytes()
+                mime, _ = mimetypes.guess_type(img_path.name)
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", mime or "application/octet-stream")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "public, max-age=30")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
             if path.startswith("/images/"):
                 rel = unquote(path[len("/images/") :]).lstrip("/")
                 parts = [p for p in rel.split("/") if p]
@@ -554,6 +745,35 @@ def _make_handler(state: GUIState) -> type[BaseHTTPRequestHandler]:
                 result = state.ban_image(folder_name, filename) if filename else None
                 if result is None:
                     self._send_json({"error": "Image not found"}, HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json(result)
+                return
+
+            if path.startswith("/api/folders/") and path.endswith("/rejected/import"):
+                folder_name = unquote(path[len("/api/folders/") : -len("/rejected/import")]).strip("/")
+                payload = self._read_json_body() or {}
+                filename = str(payload.get("filename") or "").strip()
+                result = state.import_rejected_image(folder_name, filename) if filename else None
+                if result is None:
+                    self._send_json({"error": "Rejected image not found"}, HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json(result)
+                return
+
+            if path.startswith("/api/folders/") and path.endswith("/rejected/clear"):
+                folder_name = unquote(path[len("/api/folders/") : -len("/rejected/clear")]).strip("/")
+                result = state.clear_rejected(folder_name)
+                if result is None:
+                    self._send_json({"error": "Folder not found"}, HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json(result)
+                return
+
+            if path.startswith("/api/folders/") and path.endswith("/clear"):
+                folder_name = unquote(path[len("/api/folders/") : -len("/clear")]).strip("/")
+                result = state.clear_folder(folder_name)
+                if result is None:
+                    self._send_json({"error": "Folder not found"}, HTTPStatus.NOT_FOUND)
                     return
                 self._send_json(result)
                 return
@@ -1067,13 +1287,17 @@ GUI_HTML = r"""<!DOCTYPE html>
         <section class="stack">
           <div class="gallery-header">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <h2 style="margin:0;font-size:15px;">Curated Images</h2>
-              <span id="gallery-count-pill" class="pill mono" style="padding:3px 8px;font-size:12px;">0</span>
+              <div class="segmented">
+                <button id="tab-results" type="button" class="seg-btn active">Results <span id="gallery-count-pill" class="mono">0</span></button>
+                <button id="tab-rejected" type="button" class="seg-btn">Rejected <span id="rejected-count-pill" class="mono">0</span></button>
+              </div>
               <span id="starred-pill" class="pill mono hidden" style="padding:3px 8px;font-size:12px;color:var(--warning);">★ 0 great</span>
               <span id="banned-pill" class="pill mono hidden" style="padding:3px 8px;font-size:12px;color:var(--error);">0 banned</span>
             </div>
-            <div style="display:flex;align-items:center;gap:8px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <button id="btn-clear-bans" type="button" class="btn btn-sm hidden">Clear Ban List</button>
+              <button id="btn-clear-folder" type="button" class="btn btn-danger btn-sm hidden">Clear Folder</button>
+              <button id="btn-clear-rejected" type="button" class="btn btn-danger btn-sm hidden">Clear Rejected</button>
               <button id="btn-topup" type="button" class="btn btn-primary btn-sm hidden">+ Top Up Missing</button>
             </div>
           </div>
@@ -1103,16 +1327,18 @@ GUI_HTML = r"""<!DOCTYPE html>
           <div id="lb-reason"></div>
         </div>
         <div style="display:flex;gap:8px;">
+          <button id="lb-import" type="button" class="btn btn-primary btn-sm hidden" title="Import into results (I)">✓ Import</button>
           <button id="lb-star" type="button" class="btn btn-sm" title="Mark as great (F)">☆ Great</button>
           <button id="lb-delete" type="button" class="btn btn-sm" title="Delete without banning (D)">Delete (No Ban)</button>
           <button id="lb-ban" type="button" class="btn btn-danger btn-sm" title="Ban &amp; remove permanently (B)">⊘ Ban &amp; Remove</button>
         </div>
       </div>
-      <div class="lb-hotkeys">
+      <div id="lb-hotkeys" class="lb-hotkeys">
         <span><kbd>←</kbd> <kbd>→</kbd> Navigate</span>
-        <span><kbd>F</kbd> Favorite</span>
-        <span><kbd>D</kbd> Delete</span>
-        <span><kbd>B</kbd> Ban</span>
+        <span id="lb-hk-fav"><kbd>F</kbd> Favorite</span>
+        <span id="lb-hk-del"><kbd>D</kbd> Delete</span>
+        <span id="lb-hk-ban"><kbd>B</kbd> Ban</span>
+        <span id="lb-hk-imp" class="hidden"><kbd>I</kbd> Import</span>
         <span><kbd>Esc</kbd> Close</span>
       </div>
     </div>
@@ -1122,7 +1348,10 @@ GUI_HTML = r"""<!DOCTYPE html>
     const $ = (id) => document.getElementById(id);
     let currentFolder = null;
     let currentMode = 'auto';
+    let currentTab = 'results';
     let currentImages = [];
+    let currentRejected = [];
+    let currentRejectedCount = 0;
     let currentBanned = 0;
     let currentStarred = 0;
     let isRunning = false;
@@ -1254,6 +1483,32 @@ GUI_HTML = r"""<!DOCTYPE html>
       updateCLIPreview();
       await refreshFolders(false);
       await loadFolderImages(name);
+      if (currentTab === 'rejected') {
+        await loadRejectedImages(name);
+      }
+    }
+
+    async function switchTab(tab) {
+      currentTab = tab === 'rejected' ? 'rejected' : 'results';
+      $('tab-results').classList.toggle('active', currentTab === 'results');
+      $('tab-rejected').classList.toggle('active', currentTab === 'rejected');
+      if (currentTab === 'rejected' && currentFolder) {
+        await loadRejectedImages(currentFolder);
+      } else {
+        renderGallery();
+      }
+    }
+
+    async function loadRejectedImages(name) {
+      if (!name) return;
+      try {
+        const res = await fetch(`/api/folders/${encodeURIComponent(name)}/rejected`);
+        if (!res.ok) return;
+        const data = await res.json();
+        currentRejected = data.images || [];
+        currentRejectedCount = currentRejected.length;
+        renderGallery();
+      } catch (_) {}
     }
 
     async function loadFolderImages(name) {
@@ -1265,7 +1520,8 @@ GUI_HTML = r"""<!DOCTYPE html>
         currentImages = data.images || [];
         currentBanned = data.banned_count || 0;
         currentStarred = data.starred_count || 0;
-        if (lightboxFile) {
+        currentRejectedCount = data.rejected_count || 0;
+        if (lightboxFile && currentTab === 'results') {
           const syncedIdx = currentImages.findIndex(x => x.file === lightboxFile);
           if (syncedIdx >= 0) {
             lightboxIndex = syncedIdx;
@@ -1276,11 +1532,16 @@ GUI_HTML = r"""<!DOCTYPE html>
       } catch (_) {}
     }
 
+    function activeList() {
+      return currentTab === 'rejected' ? currentRejected : currentImages;
+    }
+
     function renderGallery() {
       const target = Math.max(1, parseInt($('count-input').value || '20', 10));
       const count = currentImages.length;
       const missing = Math.max(0, target - count);
-      $('gallery-count-pill').textContent = `${count} / ${target}`;
+      $('gallery-count-pill').textContent = `${count}/${target}`;
+      $('rejected-count-pill').textContent = `${currentRejectedCount}`;
       $('progress-bar').style.width = `${Math.min(100, Math.round((count / target) * 100))}%`;
 
       if (currentStarred > 0) {
@@ -1299,6 +1560,9 @@ GUI_HTML = r"""<!DOCTYPE html>
         $('btn-clear-bans').classList.add('hidden');
       }
 
+      $('btn-clear-folder').classList.toggle('hidden', !(currentTab === 'results' && count > 0 && currentFolder));
+      $('btn-clear-rejected').classList.toggle('hidden', !(currentTab === 'rejected' && currentRejectedCount > 0 && currentFolder));
+
       if (missing > 0 && currentFolder && !isRunning) {
         $('btn-topup').textContent = `+ Top Up ${missing} Missing`;
         $('btn-topup').classList.remove('hidden');
@@ -1308,6 +1572,45 @@ GUI_HTML = r"""<!DOCTYPE html>
 
       const grid = $('gallery-grid');
       grid.innerHTML = '';
+
+      if (currentTab === 'rejected') {
+        if (!currentRejected.length) {
+          grid.innerHTML = '<div class="card" style="grid-column:1/-1;color:var(--muted);font-size:13px;">No rejected images stored for this folder.</div>';
+          return;
+        }
+        currentRejected.forEach(img => {
+          const card = document.createElement('div');
+          card.className = 'img-card';
+          const dims = (img.width && img.height) ? `${img.width}x${img.height}` : '';
+          const scoreLabel = img.score != null ? `${img.score}/10` : '';
+          const flagLabel = img.flags ? `${img.flags}${scoreLabel ? ' · ' + scoreLabel : ''}` : scoreLabel;
+          card.innerHTML = `
+            <div class="img-wrap">
+              <img src="${img.url}" loading="lazy" alt="${img.file}" />
+              ${flagLabel ? `<span class="badge-tl" style="color:var(--error);">${flagLabel}</span>` : ''}
+              <button type="button" class="ban-btn-card" style="background:rgba(34,197,94,0.88);border-color:rgba(34,197,94,0.95);" title="Import into results (I)">✓ Import</button>
+            </div>
+            <div class="img-meta">
+              <div class="img-meta-top">
+                <span style="overflow:hidden;text-overflow:ellipsis;">${img.file}</span>
+                <span style="color:var(--muted);flex-shrink:0;">${dims}</span>
+              </div>
+              <div class="img-reason">${img.reason || '&nbsp;'}</div>
+            </div>
+          `;
+          card.querySelector('.img-wrap').addEventListener('click', (e) => {
+            if (e.target.closest('.ban-btn-card')) return;
+            openLightbox(img);
+          });
+          card.querySelector('.ban-btn-card').addEventListener('click', (e) => {
+            e.stopPropagation();
+            importRejectedImage(img.file);
+          });
+          grid.appendChild(card);
+        });
+        return;
+      }
+
       if (!currentImages.length) {
         grid.innerHTML = '<div class="card" style="grid-column:1/-1;color:var(--muted);font-size:13px;">No saved images in this folder yet.</div>';
         return;
@@ -1349,7 +1652,8 @@ GUI_HTML = r"""<!DOCTYPE html>
     }
 
     function updateLightboxNav() {
-      const total = currentImages.length;
+      const list = activeList();
+      const total = list.length;
       $('lb-pos').textContent = (lightboxIndex >= 0 && total > 0) ? `${lightboxIndex + 1} / ${total}` : '';
       const disabled = total <= 1;
       $('lb-prev').disabled = disabled;
@@ -1357,36 +1661,51 @@ GUI_HTML = r"""<!DOCTYPE html>
     }
 
     function openLightboxAt(index) {
-      if (!currentImages.length) {
+      const list = activeList();
+      if (!list.length) {
         closeLightbox();
         return;
       }
-      const clamped = ((index % currentImages.length) + currentImages.length) % currentImages.length;
-      const img = currentImages[clamped];
+      const clamped = ((index % list.length) + list.length) % list.length;
+      const img = list[clamped];
       lightboxIndex = clamped;
       lightboxFile = img.file;
-      $('lb-title').textContent = `${currentFolder}/${img.file}`;
+      const isRej = currentTab === 'rejected';
+      $('lb-title').textContent = isRej ? `${currentFolder}/_rejected/${img.file}` : `${currentFolder}/${img.file}`;
       $('lb-img').src = img.url;
       const dims = (img.width && img.height) ? `${img.width}x${img.height}` : '';
       const sc = img.score != null ? ` · score=${img.score}/10` : '';
       const ds = img.desc_score != null ? ` · desc=${img.desc_score}/10` : '';
-      $('lb-meta').textContent = `${dims}${sc}${ds}`;
+      const fl = isRej && img.flags ? ` · ${img.flags}` : '';
+      $('lb-meta').textContent = `${dims}${sc}${ds}${fl}`;
       $('lb-reason').textContent = img.reason || '';
-      const starBtn = $('lb-star');
-      starBtn.textContent = img.starred ? '★ Great' : '☆ Great';
-      starBtn.classList.toggle('is-starred', !!img.starred);
+      $('lb-import').classList.toggle('hidden', !isRej);
+      $('lb-star').classList.toggle('hidden', isRej);
+      $('lb-delete').classList.toggle('hidden', isRej);
+      $('lb-ban').classList.toggle('hidden', isRej);
+      $('lb-hk-fav').classList.toggle('hidden', isRej);
+      $('lb-hk-del').classList.toggle('hidden', isRej);
+      $('lb-hk-ban').classList.toggle('hidden', isRej);
+      $('lb-hk-imp').classList.toggle('hidden', !isRej);
+      if (!isRej) {
+        const starBtn = $('lb-star');
+        starBtn.textContent = img.starred ? '★ Great' : '☆ Great';
+        starBtn.classList.toggle('is-starred', !!img.starred);
+      }
       updateLightboxNav();
       $('lightbox').classList.remove('hidden');
     }
 
     function openLightbox(img) {
-      const idx = currentImages.findIndex(x => x.file === img.file);
+      const list = activeList();
+      const idx = list.findIndex(x => x.file === img.file);
       openLightboxAt(idx >= 0 ? idx : 0);
     }
 
     function stepLightbox(delta) {
-      if (lightboxFile === null || currentImages.length <= 1) return;
-      const curIdx = currentImages.findIndex(x => x.file === lightboxFile);
+      const list = activeList();
+      if (lightboxFile === null || list.length <= 1) return;
+      const curIdx = list.findIndex(x => x.file === lightboxFile);
       const baseIdx = curIdx >= 0 ? curIdx : Math.max(0, lightboxIndex);
       openLightboxAt(baseIdx + delta);
     }
@@ -1430,6 +1749,59 @@ GUI_HTML = r"""<!DOCTYPE html>
 
     async function deleteImage(filename) {
       await removeImage(filename, 'delete');
+    }
+
+    async function importRejectedImage(filename) {
+      if (!currentFolder || !filename) return;
+      const wasInLightbox = lightboxFile === filename && currentTab === 'rejected';
+      const oldIdx = currentRejected.findIndex(x => x.file === filename);
+      const res = await fetch(`/api/folders/${encodeURIComponent(currentFolder)}/rejected/import`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({filename}),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      currentRejected = currentRejected.filter(x => x.file !== filename);
+      currentRejectedCount = data.rejected_count ?? currentRejected.length;
+      renderGallery();
+      await loadFolderImages(currentFolder);
+      await refreshFolders(false);
+      if (wasInLightbox) {
+        if (!currentRejected.length) {
+          closeLightbox();
+        } else {
+          openLightboxAt(Math.min(Math.max(0, oldIdx), currentRejected.length - 1));
+        }
+      }
+    }
+
+    async function clearFolder() {
+      if (!currentFolder) return;
+      const count = currentImages.length;
+      if (!window.confirm(`Clear all ${count} saved result image(s) in '${currentFolder}'? This cannot be undone.`)) {
+        return;
+      }
+      const res = await fetch(`/api/folders/${encodeURIComponent(currentFolder)}/clear`, {method: 'POST'});
+      if (!res.ok) return;
+      closeLightbox();
+      await loadFolderImages(currentFolder);
+      await refreshFolders(false);
+    }
+
+    async function clearRejected() {
+      if (!currentFolder) return;
+      const count = currentRejectedCount;
+      if (!window.confirm(`Clear all ${count} rejected image(s) in '${currentFolder}'?`)) {
+        return;
+      }
+      const res = await fetch(`/api/folders/${encodeURIComponent(currentFolder)}/rejected/clear`, {method: 'POST'});
+      if (!res.ok) return;
+      closeLightbox();
+      currentRejected = [];
+      currentRejectedCount = 0;
+      renderGallery();
+      await refreshFolders(false);
     }
 
     async function toggleFavorite(filename) {
@@ -1518,6 +1890,23 @@ GUI_HTML = r"""<!DOCTYPE html>
               await loadFolderImages(currentFolder);
             }
             await refreshFolders(false);
+          } else if (msg.type === 'rejected_saved') {
+            if (msg.folder === currentFolder) {
+              currentRejectedCount += 1;
+              if (currentTab === 'rejected') {
+                currentRejected.unshift({
+                  file: msg.file,
+                  url: msg.url,
+                  width: msg.width,
+                  height: msg.height,
+                  flags: msg.flags || '',
+                  score: msg.score,
+                  desc_score: msg.desc_score,
+                  reason: msg.reason || '',
+                });
+              }
+              renderGallery();
+            }
           } else if (msg.type === 'log' && msg.message) {
             appendLog(msg.message);
           } else if (msg.type === 'error') {
@@ -1582,6 +1971,10 @@ GUI_HTML = r"""<!DOCTYPE html>
       $('btn-copy-cli').textContent = 'Copied!';
       setTimeout(() => ($('btn-copy-cli').textContent = 'Copy CLI'), 1200);
     });
+    $('tab-results').addEventListener('click', () => switchTab('results'));
+    $('tab-rejected').addEventListener('click', () => switchTab('rejected'));
+    $('btn-clear-folder').addEventListener('click', clearFolder);
+    $('btn-clear-rejected').addEventListener('click', clearRejected);
     $('btn-clear-bans').addEventListener('click', async () => {
       if (!currentFolder) return;
       await fetch(`/api/folders/${encodeURIComponent(currentFolder)}/clear-bans`, {method: 'POST'});
@@ -1593,6 +1986,7 @@ GUI_HTML = r"""<!DOCTYPE html>
     $('lb-prev').addEventListener('click', (e) => { e.stopPropagation(); stepLightbox(-1); });
     $('lb-next').addEventListener('click', (e) => { e.stopPropagation(); stepLightbox(1); });
     $('lightbox').addEventListener('click', (e) => { if (e.target.id === 'lightbox') closeLightbox(); });
+    $('lb-import').addEventListener('click', () => { if (lightboxFile && currentTab === 'rejected') importRejectedImage(lightboxFile); });
     $('lb-star').addEventListener('click', () => { if (lightboxFile) toggleFavorite(lightboxFile); });
     $('lb-ban').addEventListener('click', () => { if (lightboxFile) banImage(lightboxFile); });
     $('lb-delete').addEventListener('click', () => { if (lightboxFile) deleteImage(lightboxFile); });
@@ -1609,15 +2003,26 @@ GUI_HTML = r"""<!DOCTYPE html>
       } else if (e.key === 'Escape') {
         e.preventDefault();
         closeLightbox();
+      } else if ((e.key === 'i' || e.key === 'I') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (currentTab === 'rejected') {
+          e.preventDefault();
+          importRejectedImage(lightboxFile);
+        }
       } else if ((e.key === 'd' || e.key === 'D') && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        deleteImage(lightboxFile);
+        if (currentTab === 'results') {
+          e.preventDefault();
+          deleteImage(lightboxFile);
+        }
       } else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        toggleFavorite(lightboxFile);
+        if (currentTab === 'results') {
+          e.preventDefault();
+          toggleFavorite(lightboxFile);
+        }
       } else if ((e.key === 'b' || e.key === 'B') && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        banImage(lightboxFile);
+        if (currentTab === 'results') {
+          e.preventDefault();
+          banImage(lightboxFile);
+        }
       }
     });
 

@@ -583,6 +583,7 @@ def run_pipeline(
     *,
     on_event: Callable[[dict[str, Any]], None] | None = None,
     cancel_event: threading.Event | None = None,
+    save_rejected: bool = False,
 ) -> int:
     def _emit(event_type: str, **payload: Any) -> None:
         if on_event is not None:
@@ -1133,6 +1134,48 @@ def run_pipeline(
                                             "desc_score": verdict.desc_score,
                                             "reason": verdict.reason,
                                         }
+                                    )
+                                if save_rejected:
+                                    rejected_dir = target_dir / "_rejected"
+                                    rejected_dir.mkdir(parents=True, exist_ok=True)
+                                    rej_name = f"rej_{img.sha256[:12]}{img.extension}"
+                                    rej_path = rejected_dir / rej_name
+                                    if not rej_path.exists():
+                                        rej_path.write_bytes(img.raw_bytes)
+                                    meta_path = rejected_dir / "_meta.json"
+                                    meta_map: dict[str, Any] = {}
+                                    if meta_path.is_file():
+                                        try:
+                                            raw_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                                            if isinstance(raw_meta, dict):
+                                                meta_map = raw_meta
+                                        except (OSError, json.JSONDecodeError):
+                                            pass
+                                    meta_map[rej_name] = {
+                                        "url": cand.url,
+                                        "flags": flags,
+                                        "score": verdict.score,
+                                        "desc_score": verdict.desc_score,
+                                        "reason": verdict.reason,
+                                        "width": img.width,
+                                        "height": img.height,
+                                        "search_query": cand.search_query,
+                                        "backend": cand.backend,
+                                    }
+                                    meta_path.write_text(
+                                        json.dumps(meta_map, indent=2), encoding="utf-8"
+                                    )
+                                    _emit(
+                                        "rejected_saved",
+                                        folder=folder_name,
+                                        file=rej_name,
+                                        url=f"/rejected/{folder_name}/{rej_name}",
+                                        flags=flags,
+                                        score=verdict.score,
+                                        desc_score=verdict.desc_score,
+                                        reason=verdict.reason,
+                                        width=img.width,
+                                        height=img.height,
                                     )
                                 _emit(
                                     "stats",
