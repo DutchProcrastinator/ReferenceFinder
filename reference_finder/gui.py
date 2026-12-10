@@ -16,6 +16,7 @@ import webbrowser
 import httpx
 from PIL import Image
 
+from .favorites import load_favorite_filenames, remove_favorite, toggle_favorite
 from .banlist import (
     IMAGE_EXTENSIONS,
     ban_image_file,
@@ -161,11 +162,13 @@ class GUIState:
                 if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
             )
             banned_count = len(load_banned_entries(entry))
+            starred_count = len(load_favorite_filenames(entry))
             folders.append(
                 {
                     "name": entry.name,
                     "image_count": img_count,
                     "banned_count": banned_count,
+                    "starred_count": starred_count,
                 }
             )
         return folders
@@ -187,6 +190,7 @@ class GUIState:
             except (OSError, json.JSONDecodeError):
                 pass
 
+        starred_set = load_favorite_filenames(folder)
         images: list[dict[str, Any]] = []
         for path in sorted(folder.iterdir()):
             if not path.is_file() or path.suffix.lower() not in IMAGE_EXTENSIONS:
@@ -216,12 +220,14 @@ class GUIState:
                     "score": rep.get("score"),
                     "desc_score": rep.get("desc_score"),
                     "reason": rep.get("reason") or rep.get("info") or "",
+                    "starred": path.name in starred_set,
                 }
             )
         return {
             "folder": folder_name,
             "images": images,
             "banned_count": len(load_banned_entries(folder)),
+            "starred_count": sum(1 for x in images if x["starred"]),
         }
 
     def ban_image(self, folder_name: str, filename: str) -> dict[str, Any] | None:
@@ -232,6 +238,7 @@ class GUIState:
         if img_path is None or not img_path.is_file() or img_path.suffix.lower() not in IMAGE_EXTENSIONS:
             return None
         record = ban_image_file(img_path, folder=folder)
+        remove_favorite(folder, filename)
         remaining = sum(
             1 for p in folder.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
         )
@@ -257,6 +264,7 @@ class GUIState:
         if img_path is None or not img_path.is_file() or img_path.suffix.lower() not in IMAGE_EXTENSIONS:
             return None
         img_path.unlink(missing_ok=True)
+        remove_favorite(folder, filename)
         remaining = sum(
             1 for p in folder.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
         )
@@ -268,6 +276,44 @@ class GUIState:
             return None
         cleared = clear_ban_list(folder)
         return {"folder": folder_name, "cleared": cleared, "banned_count": 0}
+
+    def toggle_favorite(self, folder_name: str, filename: str) -> dict[str, Any] | None:
+        folder = _safe_child(self.out_dir, folder_name)
+        if folder is None or not folder.is_dir():
+            return None
+        img_path = _safe_child(folder, filename)
+        if img_path is None or not img_path.is_file() or img_path.suffix.lower() not in IMAGE_EXTENSIONS:
+            return None
+        meta: dict[str, Any] = {}
+        report_path = folder / "_report.json"
+        if report_path.is_file():
+            try:
+                raw_report = json.loads(report_path.read_text(encoding="utf-8"))
+                if isinstance(raw_report, list):
+                    for item in raw_report:
+                        if isinstance(item, dict) and item.get("file") == filename:
+                            meta = item
+                            break
+            except (OSError, json.JSONDecodeError):
+                pass
+        is_starred, _entries = toggle_favorite(folder, filename, meta=meta)
+        starred_count = len(load_favorite_filenames(folder))
+        self.broadcast(
+            {
+                "type": "log",
+                "message": (
+                    f"Starred {folder_name}/{filename} as great ({starred_count} starred)."
+                    if is_starred
+                    else f"Removed star from {folder_name}/{filename} ({starred_count} starred)."
+                ),
+            }
+        )
+        return {
+            "folder": folder_name,
+            "filename": filename,
+            "starred": is_starred,
+            "starred_count": starred_count,
+        }
 
     def start_run(self, payload: dict[str, Any]) -> tuple[bool, str, str | None]:
         query = str(payload.get("query") or "").strip()
@@ -532,6 +578,17 @@ def _make_handler(state: GUIState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(result)
                 return
 
+            if path.startswith("/api/folders/") and path.endswith("/favorite"):
+                folder_name = unquote(path[len("/api/folders/") : -len("/favorite")]).strip("/")
+                payload = self._read_json_body() or {}
+                filename = str(payload.get("filename") or "").strip()
+                result = state.toggle_favorite(folder_name, filename) if filename else None
+                if result is None:
+                    self._send_json({"error": "Image not found"}, HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json(result)
+                return
+
             self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
     return ReferenceFinderHandler
@@ -780,6 +837,24 @@ GUI_HTML = r"""<!DOCTYPE html>
       cursor: pointer; opacity: .92;
     }
     .ban-btn-card:hover { opacity: 1; }
+    .star-btn-card {
+      position: absolute; bottom: 8px; right: 8px; padding: 3px 7px; border-radius: 6px;
+      border: 1px solid rgba(255,255,255,0.2); background: rgba(15,17,23,0.82); color: #cbd5e1;
+      font-size: 13px; line-height: 1.1; cursor: pointer; opacity: 0.78;
+    }
+    .img-card:hover .star-btn-card, .star-btn-card.is-starred { opacity: 1; }
+    .star-btn-card.is-starred { color: var(--warning); border-color: var(--warning); }
+    .img-card.is-starred { border-color: var(--warning); }
+    #lb-star.is-starred { color: var(--warning); border-color: var(--warning); }
+    .lb-hotkeys {
+      padding: 8px 16px; border-top: 1px solid var(--border); background: var(--card-alt);
+      color: var(--muted); font-size: 11px; display: flex; flex-wrap: wrap; gap: 10px;
+      align-items: center; justify-content: center;
+    }
+    .lb-hotkeys kbd {
+      font-family: var(--mono); font-size: 11px; padding: 1px 6px; border-radius: 5px;
+      border: 1px solid var(--border); background: var(--card); color: var(--fg);
+    }
     .img-meta { padding: 9px 10px; font-size: 11px; display: flex; flex-direction: column; gap: 3px; }
     .img-meta-top { display: flex; justify-content: space-between; gap: 6px; font-family: var(--mono); }
     .img-reason { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -994,6 +1069,7 @@ GUI_HTML = r"""<!DOCTYPE html>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <h2 style="margin:0;font-size:15px;">Curated Images</h2>
               <span id="gallery-count-pill" class="pill mono" style="padding:3px 8px;font-size:12px;">0</span>
+              <span id="starred-pill" class="pill mono hidden" style="padding:3px 8px;font-size:12px;color:var(--warning);">★ 0 great</span>
               <span id="banned-pill" class="pill mono hidden" style="padding:3px 8px;font-size:12px;color:var(--error);">0 banned</span>
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
@@ -1027,9 +1103,16 @@ GUI_HTML = r"""<!DOCTYPE html>
           <div id="lb-reason"></div>
         </div>
         <div style="display:flex;gap:8px;">
+          <button id="lb-star" type="button" class="btn btn-sm" title="Mark as great (F)">☆ Great</button>
           <button id="lb-delete" type="button" class="btn btn-sm" title="Delete without banning (D)">Delete (No Ban)</button>
           <button id="lb-ban" type="button" class="btn btn-danger btn-sm">⊘ Ban &amp; Remove</button>
         </div>
+      </div>
+      <div class="lb-hotkeys">
+        <span><kbd>←</kbd> <kbd>→</kbd> Navigate</span>
+        <span><kbd>F</kbd> Star Great</span>
+        <span><kbd>D</kbd> Delete</span>
+        <span><kbd>Esc</kbd> Close</span>
       </div>
     </div>
   </div>
@@ -1040,6 +1123,7 @@ GUI_HTML = r"""<!DOCTYPE html>
     let currentMode = 'auto';
     let currentImages = [];
     let currentBanned = 0;
+    let currentStarred = 0;
     let isRunning = false;
     let lightboxFile = null;
     let lightboxIndex = -1;
@@ -1154,7 +1238,8 @@ GUI_HTML = r"""<!DOCTYPE html>
           btn.type = 'button';
           btn.className = 'folder-btn' + (f.name === currentFolder ? ' active' : '');
           const banBadge = f.banned_count > 0 ? `<span>⊘${f.banned_count}</span>` : '';
-          btn.innerHTML = `<span class="mono" style="overflow:hidden;text-overflow:ellipsis;">${f.name}/</span><span class="folder-badges"><span>${f.image_count}</span>${banBadge}</span>`;
+          const starBadge = f.starred_count > 0 ? `<span style="color:var(--warning);">★${f.starred_count}</span>` : '';
+          btn.innerHTML = `<span class="mono" style="overflow:hidden;text-overflow:ellipsis;">${f.name}/</span><span class="folder-badges"><span>${f.image_count}</span>${starBadge}${banBadge}</span>`;
           btn.onclick = () => selectFolder(f.name);
           list.appendChild(btn);
         });
@@ -1178,6 +1263,7 @@ GUI_HTML = r"""<!DOCTYPE html>
         const data = await res.json();
         currentImages = data.images || [];
         currentBanned = data.banned_count || 0;
+        currentStarred = data.starred_count || 0;
         if (lightboxFile) {
           const syncedIdx = currentImages.findIndex(x => x.file === lightboxFile);
           if (syncedIdx >= 0) {
@@ -1195,6 +1281,13 @@ GUI_HTML = r"""<!DOCTYPE html>
       const missing = Math.max(0, target - count);
       $('gallery-count-pill').textContent = `${count} / ${target}`;
       $('progress-bar').style.width = `${Math.min(100, Math.round((count / target) * 100))}%`;
+
+      if (currentStarred > 0) {
+        $('starred-pill').textContent = `★ ${currentStarred} great`;
+        $('starred-pill').classList.remove('hidden');
+      } else {
+        $('starred-pill').classList.add('hidden');
+      }
 
       if (currentBanned > 0) {
         $('banned-pill').textContent = `⊘ ${currentBanned} banned`;
@@ -1220,7 +1313,7 @@ GUI_HTML = r"""<!DOCTYPE html>
       }
       currentImages.forEach(img => {
         const card = document.createElement('div');
-        card.className = 'img-card';
+        card.className = 'img-card' + (img.starred ? ' is-starred' : '');
         const dims = (img.width && img.height) ? `${img.width}x${img.height}` : '';
         const scoreLabel = img.score != null ? `${img.score}/10` : (img.index != null ? `#${img.index}` : '');
         card.innerHTML = `
@@ -1228,6 +1321,7 @@ GUI_HTML = r"""<!DOCTYPE html>
             <img src="${img.url}" loading="lazy" alt="${img.file}" />
             ${scoreLabel ? `<span class="badge-tl">${scoreLabel}</span>` : ''}
             <button type="button" class="ban-btn-card" title="Ban & delete so this image is never processed again">⊘ Ban</button>
+            <button type="button" class="star-btn-card ${img.starred ? 'is-starred' : ''}" title="Mark as great (F)">${img.starred ? '★' : '☆'}</button>
           </div>
           <div class="img-meta">
             <div class="img-meta-top">
@@ -1238,12 +1332,16 @@ GUI_HTML = r"""<!DOCTYPE html>
           </div>
         `;
         card.querySelector('.img-wrap').addEventListener('click', (e) => {
-          if (e.target.closest('.ban-btn-card')) return;
+          if (e.target.closest('.ban-btn-card') || e.target.closest('.star-btn-card')) return;
           openLightbox(img);
         });
         card.querySelector('.ban-btn-card').addEventListener('click', (e) => {
           e.stopPropagation();
           banImage(img.file);
+        });
+        card.querySelector('.star-btn-card').addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleFavorite(img.file);
         });
         grid.appendChild(card);
       });
@@ -1273,6 +1371,9 @@ GUI_HTML = r"""<!DOCTYPE html>
       const ds = img.desc_score != null ? ` · desc=${img.desc_score}/10` : '';
       $('lb-meta').textContent = `${dims}${sc}${ds}`;
       $('lb-reason').textContent = img.reason || '';
+      const starBtn = $('lb-star');
+      starBtn.textContent = img.starred ? '★ Great' : '☆ Great';
+      starBtn.classList.toggle('is-starred', !!img.starred);
       updateLightboxNav();
       $('lightbox').classList.remove('hidden');
     }
@@ -1328,6 +1429,27 @@ GUI_HTML = r"""<!DOCTYPE html>
 
     async function deleteImage(filename) {
       await removeImage(filename, 'delete');
+    }
+
+    async function toggleFavorite(filename) {
+      if (!currentFolder) return;
+      const res = await fetch(`/api/folders/${encodeURIComponent(currentFolder)}/favorite`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({filename}),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const target = currentImages.find(x => x.file === filename);
+      if (target) target.starred = !!data.starred;
+      currentStarred = data.starred_count || 0;
+      renderGallery();
+      await refreshFolders(false);
+      if (lightboxFile === filename) {
+        const starBtn = $('lb-star');
+        starBtn.textContent = data.starred ? '★ Great' : '☆ Great';
+        starBtn.classList.toggle('is-starred', !!data.starred);
+      }
     }
 
     async function startRun(cleanExisting = false) {
@@ -1470,6 +1592,7 @@ GUI_HTML = r"""<!DOCTYPE html>
     $('lb-prev').addEventListener('click', (e) => { e.stopPropagation(); stepLightbox(-1); });
     $('lb-next').addEventListener('click', (e) => { e.stopPropagation(); stepLightbox(1); });
     $('lightbox').addEventListener('click', (e) => { if (e.target.id === 'lightbox') closeLightbox(); });
+    $('lb-star').addEventListener('click', () => { if (lightboxFile) toggleFavorite(lightboxFile); });
     $('lb-ban').addEventListener('click', () => { if (lightboxFile) banImage(lightboxFile); });
     $('lb-delete').addEventListener('click', () => { if (lightboxFile) deleteImage(lightboxFile); });
     document.addEventListener('keydown', (e) => {
@@ -1488,6 +1611,9 @@ GUI_HTML = r"""<!DOCTYPE html>
       } else if ((e.key === 'd' || e.key === 'D') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         deleteImage(lightboxFile);
+      } else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        toggleFavorite(lightboxFile);
       }
     });
 

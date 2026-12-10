@@ -178,6 +178,16 @@ def build_judge_prompt(
         if active_gender
         else ""
     )
+    fav_hints = (
+        subject_spec.favorite_hints.strip()
+        if subject_spec and subject_spec.favorite_hints
+        else ""
+    )
+    fav_header = (
+        f"PREFERRED / STARRED EXAMPLES (favor candidates matching this style, framing, and traits):\n{fav_hints}\n"
+        if fav_hints
+        else ""
+    )
     match_rule = (
         f"1. item, desc_obs, desc_score, desc_match & match: "
         f"First state what is shown in item (2-5 words) and objectively state in desc_obs (3-6 words) "
@@ -203,6 +213,7 @@ def build_judge_prompt(
         f"Strict reference curator for EXACT subject: {subject!r}.\n"
         f"{user_desc_header}"
         f"{gender_header}"
+        f"{fav_header}"
         f"Appearance: {spec_desc}\n"
         f"{excl_header}\n"
         "Inspect the image carefully. Identify what is actually visible and its orientation first, then judge:\n"

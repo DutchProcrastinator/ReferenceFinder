@@ -1395,6 +1395,10 @@ class GUITests(unittest.TestCase):
                     self.assertIn("ArrowRight", r_home.text)
                     self.assertIn("e.key === 'd'", r_home.text)
                     self.assertIn("deleteImage(lightboxFile)", r_home.text)
+                    self.assertIn("lb-star", r_home.text)
+                    self.assertIn("lb-hotkeys", r_home.text)
+                    self.assertIn("e.key === 'f'", r_home.text)
+                    self.assertIn("toggleFavorite", r_home.text)
                     self.assertIn("nsfw-real-check", r_home.text)
                     self.assertIn("nsfw-art-check", r_home.text)
 
@@ -1615,6 +1619,84 @@ class NSFWSearchBackendTests(unittest.TestCase):
         self.assertEqual(by_backend["e621"].url, "https://static1.e621.net/data/ab/cd/42.png")
         # Ensure .webm post from e621 was filtered out.
         self.assertEqual(len(results), 5)
+
+
+class FavoritesTests(unittest.TestCase):
+    def test_toggle_remove_and_focus_hints(self) -> None:
+        from reference_finder import favorites
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "mug"
+            folder.mkdir()
+            (folder / "001.jpg").write_bytes(b"img1")
+            (folder / "002.jpg").write_bytes(b"img2")
+
+            starred, entries = favorites.toggle_favorite(
+                folder,
+                "001.jpg",
+                meta={"reason": "crisp ceramic mug on white", "depicted_item": "ceramic mug"},
+            )
+            self.assertTrue(starred)
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(favorites.load_favorite_filenames(folder), {"001.jpg"})
+
+            hints = favorites.build_favorite_focus_hints(folder)
+            self.assertIn("001.jpg", hints)
+            self.assertIn("crisp ceramic mug on white", hints)
+
+            desc_prompt = describer.build_describer_prompt("coffee mug", favorite_hints=hints)
+            self.assertIn("STARRED 'GREAT' EXAMPLES", desc_prompt)
+            self.assertIn("crisp ceramic mug on white", desc_prompt)
+
+            spec = describer.SubjectSpec(
+                query="coffee mug",
+                visual_description="A ceramic coffee mug.",
+                favorite_hints=hints,
+            )
+            judge_prompt = vl_judge.build_judge_prompt("coffee mug", subject_spec=spec)
+            self.assertIn("PREFERRED / STARRED EXAMPLES", judge_prompt)
+            self.assertIn("crisp ceramic mug on white", judge_prompt)
+
+            # Toggle off
+            starred2, entries2 = favorites.toggle_favorite(folder, "001.jpg")
+            self.assertFalse(starred2)
+            self.assertEqual(entries2, [])
+
+            # Toggle on then remove
+            favorites.toggle_favorite(folder, "002.jpg")
+            self.assertTrue(favorites.remove_favorite(folder, "002.jpg"))
+            self.assertEqual(favorites.load_favorite_filenames(folder), set())
+
+    def test_gui_favorite_endpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_root = Path(tmp)
+            folder = out_root / "apple"
+            folder.mkdir()
+            (folder / "001.jpg").write_bytes(b"fakejpg")
+
+            server, _state = gui.create_gui_server(out_dir=out_root, port=0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+                with httpx.Client(timeout=5.0) as client:
+                    r1 = client.post(f"{base}/api/folders/apple/favorite", json={"filename": "001.jpg"})
+                    self.assertEqual(r1.status_code, 200)
+                    self.assertTrue(r1.json()["starred"])
+                    self.assertEqual(r1.json()["starred_count"], 1)
+
+                    r_imgs = client.get(f"{base}/api/folders/apple/images")
+                    self.assertEqual(r_imgs.status_code, 200)
+                    self.assertEqual(r_imgs.json()["starred_count"], 1)
+                    self.assertTrue(r_imgs.json()["images"][0]["starred"])
+
+                    r2 = client.post(f"{base}/api/folders/apple/favorite", json={"filename": "001.jpg"})
+                    self.assertEqual(r2.status_code, 200)
+                    self.assertFalse(r2.json()["starred"])
+                    self.assertEqual(r2.json()["starred_count"], 0)
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

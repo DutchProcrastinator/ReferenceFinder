@@ -95,6 +95,7 @@ class SubjectSpec:
     gender: str = ""
     require_single_item: bool = True
     allow_people: bool = False
+    favorite_hints: str = ""
     search_queries: list[str] = field(default_factory=list)
     used_model: str | None = None
     unloaded: bool = False
@@ -107,6 +108,7 @@ def build_describer_prompt(
     force_scene: bool = False,
     user_description: str | None = None,
     gender: str = "female",
+    favorite_hints: str | None = None,
 ) -> str:
     """Create the prompt asking a local LLM what ``query`` looks like visually."""
     hints: list[str] = []
@@ -132,6 +134,13 @@ def build_describer_prompt(
             f"GENDER PREFERENCE (ONLY if subject_type is 'person_or_scene'; IGNORE completely for inanimate 'object' queries): "
             f"Focus on {label} as the primary featured subject/recipient in visual_description and include "
             f"appropriate gender terms in search_queries; exclude wrong-gender primary subjects in exclude_lookalikes."
+        )
+    if favorite_hints and favorite_hints.strip():
+        hints.append(
+            "STARRED 'GREAT' EXAMPLES FROM PREVIOUS RUNS:\n"
+            f"{favorite_hints.strip()}\n"
+            "Prioritize these visual traits, framing, angle, lighting, and subject characteristics in "
+            "visual_description and search_queries."
         )
     mode_hint = ("\n".join(hints) + "\n\n") if hints else ""
     return (
@@ -225,6 +234,7 @@ def generate_subject_spec(
     gender: str = "female",
     require_single_override: bool | None = None,
     allow_people_override: bool | None = None,
+    favorite_hints: str | None = None,
     timeout: float = 60.0,
     client: httpx.Client | None = None,
 ) -> SubjectSpec:
@@ -296,6 +306,7 @@ def generate_subject_spec(
                                     force_scene=bool(allow_people_override),
                                     user_description=description_override,
                                     gender=norm_gender,
+                                    favorite_hints=favorite_hints,
                                 ),
                             }
                         ],
@@ -386,6 +397,7 @@ def generate_subject_spec(
                 gender=active_gender,
                 require_single_item=single_flag,
                 allow_people=allow_people_flag,
+                favorite_hints=(favorite_hints or "").strip(),
                 search_queries=extra_queries or fallback.search_queries,
                 used_model=model_name,
                 unloaded=unloaded,

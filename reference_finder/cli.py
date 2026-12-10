@@ -19,6 +19,7 @@ from typing import Any, Callable, Sequence
 import httpx
 from PIL import Image
 
+from .favorites import build_favorite_focus_hints, load_favorite_filenames
 from .banlist import (
     ban_indices_in_folder,
     is_banned_image,
@@ -652,6 +653,12 @@ def run_pipeline(
     allow_people_flag = args.allow_people or args.scene
     require_single_override = False if allow_multiple_flag else None
     allow_people_override = True if allow_people_flag else None
+    starred_files = load_favorite_filenames(target_dir)
+    favorite_hints = build_favorite_focus_hints(target_dir)
+    if starred_files:
+        msg = f"Using {len(starred_files)} starred great image(s) to focus search & judging."
+        print(msg)
+        _emit("log", message=msg)
     if args.no_vl or args.no_describe:
         subject_spec = fallback_subject_spec(
             args.query,
@@ -662,6 +669,7 @@ def run_pipeline(
             require_single_item=not allow_multiple_flag,
             allow_people=allow_people_flag,
         )
+        subject_spec.favorite_hints = favorite_hints
     else:
         try:
             subject_spec = generate_subject_spec(
@@ -678,6 +686,7 @@ def run_pipeline(
                 gender=args.gender,
                 require_single_override=require_single_override,
                 allow_people_override=allow_people_override,
+                favorite_hints=favorite_hints,
             )
         except LLMConnectionError as exc:
             print(f"Error: {exc}", file=sys.stderr)
