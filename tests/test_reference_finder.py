@@ -1393,6 +1393,8 @@ class GUITests(unittest.TestCase):
                     self.assertIn("lb-next", r_home.text)
                     self.assertIn("ArrowLeft", r_home.text)
                     self.assertIn("ArrowRight", r_home.text)
+                    self.assertIn("e.key === 'd'", r_home.text)
+                    self.assertIn("deleteImage(lightboxFile)", r_home.text)
                     self.assertIn("nsfw-real-check", r_home.text)
                     self.assertIn("nsfw-art-check", r_home.text)
 

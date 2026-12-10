@@ -1027,7 +1027,7 @@ GUI_HTML = r"""<!DOCTYPE html>
           <div id="lb-reason"></div>
         </div>
         <div style="display:flex;gap:8px;">
-          <button id="lb-delete" type="button" class="btn btn-sm">Delete (No Ban)</button>
+          <button id="lb-delete" type="button" class="btn btn-sm" title="Delete without banning (D)">Delete (No Ban)</button>
           <button id="lb-ban" type="button" class="btn btn-danger btn-sm">⊘ Ban &amp; Remove</button>
         </div>
       </div>
@@ -1485,6 +1485,9 @@ GUI_HTML = r"""<!DOCTYPE html>
       } else if (e.key === 'Escape') {
         e.preventDefault();
         closeLightbox();
+      } else if ((e.key === 'd' || e.key === 'D') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        deleteImage(lightboxFile);
       }
     });
 
