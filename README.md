@@ -65,7 +65,7 @@ python3 -m unittest discover -s tests -v
 ```
 
 ### Key CLI Options
-- `--gui` / `--port` / `--no-browser`: Launch the zero-dependency local Web GUI on `127.0.0.1` (default port `8765`; live VRAM/Ollama auto-refresh, SSE progress, gallery inspection, 1-click Ban & Top Up).
+- `--gui` / `--port` / `--no-browser`: Launch the zero-dependency local Web GUI on `127.0.0.1` (default port `8765`; 2.5s auto-refreshing VRAM/Ollama status, SSE progress, gallery lightbox with `←`/`→` navigation and auto-advance on Ban/Delete, and Top Up).
 - `-b, -ban, --ban`: Permanently ban saved image numbers in a folder (e.g. `-ban "facial" 12, 15, 17` or `"facial" -ban 12,15,17`), deleting the files and writing SHA-256 + perceptual `dHash` entries into `./images/<folder>/_banned.json` so exact and near-duplicate re-uploads are skipped before VLM inference.
 - `-n, --count`: Target approved image count (default: `20`).
 - `-o, --out-dir`: Parent directory for curated subject folders (default: `./images`, saving into `./images/<query>/`).
@@ -96,6 +96,7 @@ ReferenceFinder/
 ├── README.md                         # Project overview, setup/CLI usage, and architecture map
 ├── TASKS.md                          # Live work tracker (focus, next steps, bugs, recently completed)
 ├── DECISIONS.md                      # Lightweight Architecture Decision Record (ADR) log
+├── HANDOFF.md                        # Compact latest-session handoff summary (<40 lines)
 ├── pyproject.toml                    # Package metadata, Python >=3.10 requirement, and `ref-finder` / `ref-finder-gui` scripts
 ├── requirements.txt                  # Runtime dependencies (`ddgs`, `httpx`, `pillow`)
 ├── ref_finder.py                     # Executable CLI wrapper delegating to `reference_finder.cli:main`

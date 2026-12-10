@@ -3,7 +3,7 @@
 ## Cold-Start Rules (Mandatory)
 On every new chat or Turn 1, **BEFORE** exploring the codebase or editing any files, read:
 1. `README.md` — project purpose, setup/run commands, and architecture map.
-2. `TASKS.md` — current focus, immediate next steps, active bugs/blockers, and recent history.
+2. `TASKS.md` (and `HANDOFF.md` if present) — current focus, immediate next steps, active bugs/blockers, and recent history.
 3. `DECISIONS.md` — recorded architectural decisions so intentional choices are not undone.
 
 ## State Sync Rules (Mandatory)
@@ -31,7 +31,7 @@ Before concluding any task or when asked for a handoff:
 - **Exhaustive pagination:** Never stop early before hitting `-n` approved images unless search candidates are genuinely exhausted or `--max-candidates` is explicitly set.
 
 ## Folder Conventions
-- `/` — Entry script (`ref_finder.py`), packaging (`pyproject.toml`, `requirements.txt`), and continuity docs (`AGENTS.md`, `README.md`, `TASKS.md`, `DECISIONS.md`).
+- `/` — Entry script (`ref_finder.py`), packaging (`pyproject.toml`, `requirements.txt`), and continuity docs (`AGENTS.md`, `README.md`, `TASKS.md`, `DECISIONS.md`, `HANDOFF.md`).
 - `reference_finder/` — Core Python package modules (`cli.py`, `gui.py`, `banlist.py`, `search.py`, `downloader.py`, `describer.py`, `vl_judge.py`, `llm_utils.py`).
 - `tests/` — Offline `unittest` test suite (`test_reference_finder.py`).
 - `images/<query>/` — Runtime output folders for curated images (gitignored; never commit downloaded reference datasets, `_banned.json`, or `_report.json` logs).
