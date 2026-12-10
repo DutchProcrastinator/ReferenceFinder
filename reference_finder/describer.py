@@ -95,6 +95,7 @@ class SubjectSpec:
     gender: str = ""
     require_single_item: bool = True
     allow_people: bool = False
+    art_mode: bool = False
     favorite_hints: str = ""
     search_queries: list[str] = field(default_factory=list)
     used_model: str | None = None
@@ -109,6 +110,7 @@ def build_describer_prompt(
     user_description: str | None = None,
     gender: str = "female",
     favorite_hints: str | None = None,
+    art_mode: bool = False,
 ) -> str:
     """Create the prompt asking a local LLM what ``query`` looks like visually."""
     hints: list[str] = []
@@ -155,12 +157,32 @@ def build_describer_prompt(
         "Respond with ONLY a single JSON object:\n"
         "{\n"
         '  "subject_type": "object" or "person_or_scene",\n'
-        '  "visual_description": "2-3 objective sentences describing what the exact subject looks like visually in a clear real photograph",\n'
-        '  "exclude_lookalikes": "1 concise sentence listing closely related or commonly confused items/scenes and their telltale visual clues to REJECT (e.g., for plain manual objects reject motorized/buttoned/corded variants; for real human scenes reject cartoons/illustrations, unrelated spa/cosmetic photos, or off-topic scenes)",\n'
+        '  "visual_description": "2-3 objective sentences describing what the exact subject looks like visually in '
+        + (
+            "clear illustrated, digital art, anime, or furry artwork"
+            if art_mode
+            else "a clear real photograph"
+        )
+        + '",\n'
+        '  "exclude_lookalikes": "1 concise sentence listing closely related or commonly confused items/scenes and their telltale visual clues to REJECT ('
+        + (
+            "e.g., rough unfinished sketches, off-topic scenes, or unrelated characters/items — do NOT reject illustrated/drawn/cartoon styles"
+            if art_mode
+            else "e.g., for plain manual objects reject motorized/buttoned/corded variants; for real human scenes reject cartoons/illustrations, unrelated spa/cosmetic photos, or off-topic scenes"
+        )
+        + ')",\n'
         '  "require_single_item": true for a single object or solo portrait, false if multiple people/participants are normal,\n'
         '  "allow_people": false for \'object\', true for \'person_or_scene\',\n'
-        '  "orientation_rule": "For \'object\': which part must be near TOP edge vs BOTTOM edge (upright, not sideways/upside down). For \'person_or_scene\': the photograph must be right-side up (not rotated sideways or upside down).",\n'
-        '  "search_queries": ["3 to 5 clean search query variations for this exact subject (if USER DESCRIPTION was provided, include its key disambiguating words in every query). For \'object\' use studio/product terms (e.g. \'<subject> isolated\', \'<subject> white background\', \'<subject> studio photo\'). For \'person_or_scene\' use natural photographic terms (NEVER add \'white background\', \'isolated\', or \'product shot\')"]\n'
+        '  "orientation_rule": "For \'object\': which part must be near TOP edge vs BOTTOM edge (upright, not sideways/upside down). For \'person_or_scene\': the '
+        + ("artwork" if art_mode else "photograph")
+        + ' must be right-side up (not rotated sideways or upside down).",\n'
+        '  "search_queries": ["3 to 5 clean search query variations for this exact subject (if USER DESCRIPTION was provided, include its key disambiguating words in every query). '
+        + (
+            "Use concise illustrated/booru-friendly terms (e.g. \'anthro female\', \'furry art\'; NEVER add \'photo\', \'real\', \'white background\', \'isolated\', or \'studio photo\')"
+            if art_mode
+            else "For \'object\' use studio/product terms (e.g. \'<subject> isolated\', \'<subject> white background\', \'<subject> studio photo\'). For \'person_or_scene\' use natural photographic terms (NEVER add \'white background\', \'isolated\', or \'product shot\')"
+        )
+        + '"]\n'
         "}"
     )
 
@@ -175,6 +197,7 @@ def fallback_subject_spec(
     gender: str = "female",
     require_single_item: bool = True,
     allow_people: bool = False,
+    art_mode: bool = False,
 ) -> SubjectSpec:
     """Build a deterministic fallback specification when no describer model is used."""
     resolved_type = subject_type or ("person_or_scene" if allow_people else "object")
@@ -182,29 +205,31 @@ def fallback_subject_spec(
     norm_gender = normalize_gender(gender)
     active_gender = norm_gender if (is_scene and norm_gender != "any") else ""
     user_desc = (description_override or "").strip()
-    desc = user_desc or (
-        f"A clear, unobstructed real photograph depicting {query!r}."
-        if is_scene
-        else f"A clear, unobstructed visual reference photograph depicting {query!r} as the sole main subject."
-    )
+    if user_desc:
+        desc = user_desc
+    elif art_mode:
+        desc = f"A clear, unobstructed illustration or digital artwork depicting {query!r}."
+    elif is_scene:
+        desc = f"A clear, unobstructed real photograph depicting {query!r}."
+    else:
+        desc = f"A clear, unobstructed visual reference photograph depicting {query!r} as the sole main subject."
     default_orient = DEFAULT_SCENE_ORIENTATION_RULE if is_scene else DEFAULT_ORIENTATION_RULE
     gender_term = GENDER_SEARCH_TERMS.get(active_gender, "")
     base_seed = f"{query} {user_desc}".strip() if user_desc else query
     search_seed = f"{gender_term} {base_seed}".strip() if (is_scene and gender_term) else base_seed
-    default_queries = (
-        [search_seed, f"{search_seed} photo", f"{search_seed} real", f"{search_seed} hd"]
-        if is_scene
-        else (
-            [search_seed, f"{search_seed} isolated", f"{search_seed} studio photo"]
-            if user_desc
-            else [
-                f"{query} isolated",
-                f"{query} white background",
-                f"single {query}",
-                f"{query} studio photo",
-            ]
-        )
-    )
+    if art_mode:
+        default_queries = [search_seed, f"{search_seed} art", f"{search_seed} illustration"]
+    elif is_scene:
+        default_queries = [search_seed, f"{search_seed} photo", f"{search_seed} real", f"{search_seed} hd"]
+    elif user_desc:
+        default_queries = [search_seed, f"{search_seed} isolated", f"{search_seed} studio photo"]
+    else:
+        default_queries = [
+            f"{query} isolated",
+            f"{query} white background",
+            f"single {query}",
+            f"{query} studio photo",
+        ]
     return SubjectSpec(
         query=query,
         visual_description=desc,
@@ -215,6 +240,7 @@ def fallback_subject_spec(
         gender=active_gender,
         require_single_item=require_single_item,
         allow_people=is_scene,
+        art_mode=art_mode,
         search_queries=default_queries,
     )
 
@@ -235,6 +261,7 @@ def generate_subject_spec(
     require_single_override: bool | None = None,
     allow_people_override: bool | None = None,
     favorite_hints: str | None = None,
+    art_mode: bool = False,
     timeout: float = 60.0,
     client: httpx.Client | None = None,
 ) -> SubjectSpec:
@@ -307,6 +334,7 @@ def generate_subject_spec(
                                     user_description=description_override,
                                     gender=norm_gender,
                                     favorite_hints=favorite_hints,
+                                    art_mode=art_mode,
                                 ),
                             }
                         ],
@@ -340,6 +368,7 @@ def generate_subject_spec(
                         True if require_single_override is None else require_single_override
                     ),
                     allow_people=False if allow_people_override is None else allow_people_override,
+                    art_mode=art_mode,
                 )
                 spec.used_model = model_name
                 spec.unloaded = unloaded
@@ -386,6 +415,7 @@ def generate_subject_spec(
                 description_override=description_override,
                 gender=norm_gender,
                 allow_people=allow_people_flag,
+                art_mode=art_mode,
             )
             return SubjectSpec(
                 query=query,
@@ -397,6 +427,7 @@ def generate_subject_spec(
                 gender=active_gender,
                 require_single_item=single_flag,
                 allow_people=allow_people_flag,
+                art_mode=art_mode,
                 favorite_hints=(favorite_hints or "").strip(),
                 search_queries=extra_queries or fallback.search_queries,
                 used_model=model_name,

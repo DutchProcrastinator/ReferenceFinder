@@ -668,6 +668,7 @@ def run_pipeline(
             gender=args.gender,
             require_single_item=not allow_multiple_flag,
             allow_people=allow_people_flag,
+            art_mode=bool(getattr(args, "nsfw_art", False)),
         )
         subject_spec.favorite_hints = favorite_hints
     else:
@@ -687,6 +688,7 @@ def run_pipeline(
                 require_single_override=require_single_override,
                 allow_people_override=allow_people_override,
                 favorite_hints=favorite_hints,
+                art_mode=bool(getattr(args, "nsfw_art", False)),
             )
         except LLMConnectionError as exc:
             print(f"Error: {exc}", file=sys.stderr)

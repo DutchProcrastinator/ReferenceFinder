@@ -96,6 +96,7 @@ def build_judge_prompt(
     is_scene = allow_people_mode or (
         subject_spec is not None and subject_spec.subject_type == "person_or_scene"
     )
+    art_mode = bool(subject_spec and subject_spec.art_mode)
     default_orient = DEFAULT_SCENE_ORIENTATION_RULE if is_scene else DEFAULT_ORIENTATION_RULE
     orient_text = (
         orientation_rule
@@ -105,7 +106,11 @@ def build_judge_prompt(
     single_rule = (
         f"4. single: true ONLY if ONE single {subject!r} is shown (false for 2+ items, lineups, or collages)."
         if single_mode
-        else "4. single: true ONLY if single unified photo (false for multi-panel collages/grids)."
+        else (
+            "4. single: true ONLY if single unified artwork (false for multi-panel comic grids/collages)."
+            if art_mode
+            else "4. single: true ONLY if single unified photo (false for multi-panel collages/grids)."
+        )
     )
     if strict_no_bg:
         bg_rule = (
@@ -124,7 +129,13 @@ def build_judge_prompt(
     if is_scene:
         effects_rule = (
             "\n8. effects: true if ANY edited-in graphics, arrows, icons, stickers, sparkles, motion lines, "
-            "decorative borders, or heavy motion blur appear (must be false)."
+            "decorative borders, or heavy motion blur appear (must be false"
+            + (
+                "; do NOT reject normal artistic shading or linework"
+                if art_mode
+                else ""
+            )
+            + ")."
         )
     else:
         effects_rule = (
@@ -188,6 +199,12 @@ def build_judge_prompt(
         if fav_hints
         else ""
     )
+    art_header = (
+        "MEDIUM: Illustrated, drawn, anime, or digital artwork is EXPECTED "
+        "(do NOT reject for being a drawing/illustration/cartoon).\n"
+        if art_mode
+        else ""
+    )
     match_rule = (
         f"1. item, desc_obs, desc_score, desc_match & match: "
         f"First state what is shown in item (2-5 words) and objectively state in desc_obs (3-6 words) "
@@ -213,6 +230,7 @@ def build_judge_prompt(
         f"Strict reference curator for EXACT subject: {subject!r}.\n"
         f"{user_desc_header}"
         f"{gender_header}"
+        f"{art_header}"
         f"{fav_header}"
         f"Appearance: {spec_desc}\n"
         f"{excl_header}\n"

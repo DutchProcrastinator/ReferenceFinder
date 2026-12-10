@@ -471,19 +471,87 @@ def _search_xhamster(
     return out
 
 
-def _search_e621(
+_E621_TAG_SYNONYMS: dict[str, str] = {
+    "furry": "anthro",
+    "furries": "anthro",
+    "woman": "female",
+    "women": "female",
+    "girl": "female",
+    "girls": "female",
+    "man": "male",
+    "men": "male",
+    "boy": "male",
+    "boys": "male",
+    "trans-woman": "gynomorph",
+    "trans-female": "gynomorph",
+    "trans-man": "andromorph",
+    "trans-male": "andromorph",
+}
+
+_E621_FILLER_WORDS: frozenset[str] = frozenset(
+    {
+        "photo",
+        "photograph",
+        "real",
+        "realistic",
+        "hd",
+        "high",
+        "resolution",
+        "art",
+        "artwork",
+        "illustration",
+        "drawing",
+        "picture",
+        "image",
+        "pic",
+        "portrait",
+        "character",
+        "person",
+        "people",
+        "scene",
+        "shot",
+        "studio",
+        "isolated",
+        "white",
+        "background",
+        "nsfw",
+        "hentai",
+        "cartoon",
+        "digital",
+        "painting",
+        "reference",
+        "single",
+    }
+)
+
+
+def _normalize_e621_tags(query: str) -> list[str]:
+    """Map natural-language query terms to canonical e621 booru tags (max 4)."""
+    raw_tokens = [w for w in re.sub(r"[^\w\s-]", " ", query.lower()).split() if w]
+    tags: list[str] = []
+    seen: set[str] = set()
+    for token in raw_tokens:
+        if token in _E621_FILLER_WORDS:
+            continue
+        mapped = _E621_TAG_SYNONYMS.get(token)
+        if mapped is None:
+            mapped = token.replace("-", "_") if "-" in token else token
+        if mapped in _E621_FILLER_WORDS or mapped in seen:
+            continue
+        seen.add(mapped)
+        tags.append(mapped)
+        if len(tags) >= 4:
+            break
+    return tags
+
+
+def _fetch_e621_posts(
     http: httpx.Client,
-    query: str,
+    tags: str,
     *,
+    limit: int,
     page: int,
-    page_size: int = 40,
-) -> list[dict[str, Any]]:
-    """Query e621 public JSON posts API for illustrated/hentai/furry references."""
-    words = [w for w in re.sub(r"[^\w\s-]", " ", query.lower()).split() if w]
-    if not words:
-        return []
-    tags = " ".join(words[:4])
-    limit = min(75, max(1, page_size))
+) -> list[Any]:
     resp = http.get(
         "https://e621.net/posts.json",
         params={"tags": tags, "limit": str(limit), "page": str(page)},
@@ -497,6 +565,35 @@ def _search_e621(
     elif isinstance(payload, list):
         posts = payload
     else:
+        return []
+    return posts if isinstance(posts, list) else []
+
+
+def _search_e621(
+    http: httpx.Client,
+    query: str,
+    *,
+    page: int,
+    page_size: int = 40,
+) -> list[dict[str, Any]]:
+    """Query e621 public JSON posts API for illustrated/hentai/furry references."""
+    tag_list = _normalize_e621_tags(query)
+    if not tag_list:
+        return []
+    limit = min(75, max(1, page_size))
+
+    attempts: list[list[str]] = [tag_list]
+    if len(tag_list) > 2:
+        attempts.append(tag_list[:2])
+    if len(tag_list) > 1:
+        attempts.append(tag_list[:1])
+
+    posts: list[Any] = []
+    for attempt_tags in attempts:
+        posts = _fetch_e621_posts(http, " ".join(attempt_tags), limit=limit, page=page)
+        if posts:
+            break
+    if not posts:
         return []
 
     out: list[dict[str, Any]] = []

@@ -1701,5 +1701,61 @@ class FavoritesTests(unittest.TestCase):
                 server.server_close()
 
 
+    def test_e621_tag_normalization_and_fallback(self) -> None:
+        from reference_finder.search import _normalize_e621_tags, _search_e621
+
+        self.assertEqual(_normalize_e621_tags("furry woman portrait photo"), ["anthro", "female"])
+        self.assertEqual(_normalize_e621_tags("trans-woman furry hd"), ["gynomorph", "anthro"])
+
+        seen_tags: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            tags = request.url.params.get("tags", "")
+            seen_tags.append(tags)
+            if tags == "anthro female":
+                return httpx.Response(200, json={"posts": []})
+            if tags == "anthro":
+                return httpx.Response(
+                    200,
+                    json={
+                        "posts": [
+                            {
+                                "id": 99,
+                                "file": {
+                                    "ext": "png",
+                                    "size": 12345,
+                                    "width": 800,
+                                    "height": 800,
+                                    "url": "https://static1.e621.net/data/11/22/99.png",
+                                },
+                                "preview": {"url": "https://static1.e621.net/data/preview/11/22/99.jpg"},
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(200, json={"posts": []})
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        results = _search_e621(client, "furry female photo", page=1)
+        self.assertEqual(seen_tags, ["anthro female", "anthro"])
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["image"], "https://static1.e621.net/data/11/22/99.png")
+
+    def test_art_mode_describer_and_vl_prompt(self) -> None:
+        from reference_finder.describer import fallback_subject_spec
+        from reference_finder.vl_judge import build_judge_prompt
+
+        spec = fallback_subject_spec(
+            "furry",
+            gender="female",
+            subject_type="person_or_scene",
+            art_mode=True,
+        )
+        self.assertTrue(spec.art_mode)
+        self.assertTrue(all("photo" not in q and "real" not in q for q in spec.search_queries))
+        prompt = build_judge_prompt("furry", subject_spec=spec)
+        self.assertIn("Illustrated, drawn, anime, or digital artwork is EXPECTED", prompt)
+
+
 if __name__ == "__main__":
     unittest.main()
