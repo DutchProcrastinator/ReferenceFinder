@@ -151,6 +151,7 @@ def validate_and_prepare_image(
     try:
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message=".*AVIF.*", category=UserWarning)
+            warnings.filterwarnings("ignore", message=".*Palette images with Transparency.*", category=UserWarning)
             with Image.open(BytesIO(raw_bytes)) as img:
                 fmt = (img.format or "").upper()
                 if fmt not in FORMAT_TO_EXT:

@@ -83,19 +83,17 @@ class SearchTests(unittest.TestCase):
                 )
             )
 
+        # Breadth-first: page 1 of every query before page 2+.
         self.assertEqual(
             [r.url for r in results],
             [
                 "https://example.com/p1_a.jpg",
                 "https://example.com/p1_b.jpg",
-                "https://example.com/p2_a.jpg",
                 "https://example.com/iso_1.jpg",
+                "https://example.com/p2_a.jpg",
             ],
         )
-        self.assertIn(("dildo", 1), calls)
-        self.assertIn(("dildo", 2), calls)
-        self.assertIn(("dildo", 3), calls)
-        self.assertIn(("dildo isolated", 1), calls)
+        self.assertEqual(calls[:3], [("dildo", 1), ("dildo isolated", 1), ("dildo", 2)])
 
     def test_search_images_supports_legacy_keywords_signature(self) -> None:
         captured: dict[str, object] = {}
@@ -166,6 +164,21 @@ class SearchTests(unittest.TestCase):
         self.assertTrue(any(c.get("backend") == "bing" and c.get("page") == 1 for c in calls))
         self.assertTrue(all(c.get("safesearch") == "off" for c in calls))
         self.assertTrue(all(c.get("max_results") == 100 for c in calls))
+
+    def test_patch_ddgs_duckduckgo_headers_strips_connection_header(self) -> None:
+        import sys
+        from types import ModuleType
+
+        class FakeDuckduckgoImages:
+            headers_update = {"Accept": "*/*", "Connection": "keep-alive", "Referer": "https://duckduckgo.com/"}
+
+        fake_mod = ModuleType("ddgs.engines.duckduckgo_images")
+        fake_mod.DuckduckgoImages = FakeDuckduckgoImages  # type: ignore[attr-defined]
+        with patch.dict(sys.modules, {"ddgs.engines.duckduckgo_images": fake_mod}):
+            search._patch_ddgs_duckduckgo_headers()
+
+        self.assertNotIn("Connection", FakeDuckduckgoImages.headers_update)
+        self.assertIn("Accept", FakeDuckduckgoImages.headers_update)
 
 
 class DownloaderTests(unittest.TestCase):

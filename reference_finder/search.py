@@ -28,10 +28,29 @@ class SearchBackendError(RuntimeError):
     """Raised when the search backend cannot be imported or all search attempts fail."""
 
 
+def _patch_ddgs_duckduckgo_headers() -> None:
+    """Strip HTTP/2-illegal ``Connection`` header from ddgs's DuckduckgoImages engine.
+
+    ``ddgs 9.16.x`` includes ``Connection: keep-alive`` in ``DuckduckgoImages.headers_update``,
+    which causes ``primp`` (HTTP/2) to abort every DuckDuckGo image query with
+    ``user error: malformed headers``.
+    """
+    try:
+        from ddgs.engines.duckduckgo_images import DuckduckgoImages  # type: ignore[import-not-found]
+    except Exception:
+        return
+    headers = getattr(DuckduckgoImages, "headers_update", None)
+    if isinstance(headers, Mapping) and any(k.lower() == "connection" for k in headers):
+        DuckduckgoImages.headers_update = {
+            k: v for k, v in headers.items() if k.lower() != "connection"
+        }
+
+
 def _import_ddgs() -> type[Any]:
     try:
         from ddgs import DDGS  # type: ignore[import-not-found]
 
+        _patch_ddgs_duckduckgo_headers()
         return DDGS
     except ImportError:
         try:
@@ -126,9 +145,16 @@ def iter_search_images(
 
     with ddgs_cls() as client:
         for backend in backend_list:
-            for current_query in queries:
-                if supports_page:
-                    for page in range(1, max_pages_per_query + 1):
+            if supports_page:
+                # Breadth-first across queries: fetch high-relevance page 1 for every query
+                # variation before digging into lower-relevance deeper pages (2..N).
+                exhausted_queries: set[str] = set()
+                for page in range(1, max_pages_per_query + 1):
+                    if len(exhausted_queries) >= len(queries):
+                        break
+                    for current_query in queries:
+                        if current_query in exhausted_queries:
+                            continue
                         try:
                             raw_results = _call_images_api(
                                 client,
@@ -144,10 +170,12 @@ def iter_search_images(
                         except Exception as exc:
                             if first_error is None:
                                 first_error = exc
-                            break
+                            exhausted_queries.add(current_query)
+                            continue
 
                         if not raw_results:
-                            break
+                            exhausted_queries.add(current_query)
+                            continue
 
                         new_in_page = 0
                         for item in raw_results:
@@ -170,8 +198,9 @@ def iter_search_images(
                                 return
 
                         if new_in_page == 0:
-                            break
-                else:
+                            exhausted_queries.add(current_query)
+            else:
+                for current_query in queries:
                     legacy_limit = 500
                     if max_candidates is not None:
                         legacy_limit = min(legacy_limit, max_candidates - yielded)
