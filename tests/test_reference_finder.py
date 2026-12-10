@@ -1399,6 +1399,8 @@ class GUITests(unittest.TestCase):
                     self.assertIn("lb-hotkeys", r_home.text)
                     self.assertIn("e.key === 'f'", r_home.text)
                     self.assertIn("toggleFavorite", r_home.text)
+                    self.assertIn("e.key === 'b'", r_home.text)
+                    self.assertIn("banImage(lightboxFile)", r_home.text)
                     self.assertIn("nsfw-real-check", r_home.text)
                     self.assertIn("nsfw-art-check", r_home.text)
 

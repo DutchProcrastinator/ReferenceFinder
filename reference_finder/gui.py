@@ -1105,13 +1105,14 @@ GUI_HTML = r"""<!DOCTYPE html>
         <div style="display:flex;gap:8px;">
           <button id="lb-star" type="button" class="btn btn-sm" title="Mark as great (F)">☆ Great</button>
           <button id="lb-delete" type="button" class="btn btn-sm" title="Delete without banning (D)">Delete (No Ban)</button>
-          <button id="lb-ban" type="button" class="btn btn-danger btn-sm">⊘ Ban &amp; Remove</button>
+          <button id="lb-ban" type="button" class="btn btn-danger btn-sm" title="Ban &amp; remove permanently (B)">⊘ Ban &amp; Remove</button>
         </div>
       </div>
       <div class="lb-hotkeys">
         <span><kbd>←</kbd> <kbd>→</kbd> Navigate</span>
-        <span><kbd>F</kbd> Star Great</span>
+        <span><kbd>F</kbd> Favorite</span>
         <span><kbd>D</kbd> Delete</span>
+        <span><kbd>B</kbd> Ban</span>
         <span><kbd>Esc</kbd> Close</span>
       </div>
     </div>
@@ -1614,6 +1615,9 @@ GUI_HTML = r"""<!DOCTYPE html>
       } else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         toggleFavorite(lightboxFile);
+      } else if ((e.key === 'b' || e.key === 'B') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        banImage(lightboxFile);
       }
     });
 
