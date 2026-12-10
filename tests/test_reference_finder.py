@@ -541,6 +541,8 @@ class VLJudgeTests(unittest.TestCase):
                     "item": "woman face no cum",
                     "lookalike": False,
                     "match": True,
+                    "desc_obs": "no cum visible on face",
+                    "desc_score": 2,
                     "desc_match": False,
                     "text": False,
                     "effects": False,
@@ -551,6 +553,40 @@ class VLJudgeTests(unittest.TestCase):
                     "clean_bg": True,
                     "score": 8,
                     "reason": "no cum visible on face",
+                },
+                {
+                    "item": "woman face tiny drop",
+                    "lookalike": False,
+                    "match": True,
+                    "desc_obs": "tiny drop on lip only",
+                    "desc_score": 6,
+                    "desc_match": True,  # yes-bias; desc_score < 8 must reject!
+                    "text": False,
+                    "effects": False,
+                    "single": True,
+                    "orient": "upright",
+                    "upright": True,
+                    "clear": True,
+                    "clean_bg": True,
+                    "score": 8,
+                    "reason": "very small amount only",
+                },
+                {
+                    "item": "woman face heavy cum",
+                    "lookalike": False,
+                    "match": True,
+                    "desc_obs": "heavy thick coverage across face",
+                    "desc_score": 9,
+                    "desc_match": True,
+                    "text": False,
+                    "effects": False,
+                    "single": True,
+                    "orient": "upright",
+                    "upright": True,
+                    "clear": True,
+                    "clean_bg": True,
+                    "score": 9,
+                    "reason": "abundant coverage matches description",
                 },
             ]
         )
@@ -647,7 +683,19 @@ class VLJudgeTests(unittest.TestCase):
             desc_fail = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="facial", subject_spec=desc_spec)
             self.assertFalse(desc_fail.accepted)
             self.assertFalse(desc_fail.matches_description)
+            self.assertEqual(desc_fail.desc_score, 2)
             self.assertIn("desc-mismatch", cli._format_reject_flags(desc_fail))
+
+            desc_weak = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="facial", subject_spec=desc_spec)
+            self.assertFalse(desc_weak.accepted)
+            self.assertFalse(desc_weak.matches_description)
+            self.assertEqual(desc_weak.desc_score, 6)
+            self.assertIn("desc-mismatch", cli._format_reject_flags(desc_weak))
+
+            desc_strong = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="facial", subject_spec=desc_spec)
+            self.assertTrue(desc_strong.accepted)
+            self.assertTrue(desc_strong.matches_description)
+            self.assertEqual(desc_strong.desc_score, 9)
 
             refused = judge.evaluate("ZmFrZQ==", "image/jpeg", subject="refuse-case", subject_spec=spec)
             self.assertFalse(refused.accepted)
@@ -739,6 +787,42 @@ class CLITests(unittest.TestCase):
 
         prompt = describer.build_describer_prompt("facial", user_description=args.description)
         self.assertIn("lots of cum on face, porn", prompt)
+
+    def test_clean_existing_handles_externally_deleted_file_and_daemon_pool(self) -> None:
+        pool = cli._DaemonPool(2, name_prefix="test")
+        try:
+            self.assertTrue(all(t.daemon for t in pool._workers))
+            fut = pool.submit(lambda x: x * 2, 21)
+            self.assertEqual(fut.result(timeout=2.0), 42)
+        finally:
+            pool.shutdown()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "facial"
+            target.mkdir()
+            img_path = target / "001_vanish.png"
+            img_path.write_bytes(make_png_bytes(500, 500, pattern=0))
+
+            # Simulate the file disappearing right when read_bytes() is called.
+            orig_read_bytes = Path.read_bytes
+
+            def vanishing_read(self_path: Path) -> bytes:
+                if self_path == img_path:
+                    self_path.unlink(missing_ok=True)
+                    raise FileNotFoundError(self_path)
+                return orig_read_bytes(self_path)
+
+            args = cli.build_parser().parse_args(["facial"])
+            spec = describer.fallback_subject_spec("facial")
+            with (
+                patch.object(Path, "read_bytes", vanishing_read),
+                patch("reference_finder.cli.LocalVLJudge.evaluate") as eval_mock,
+            ):
+                judge = vl_judge.LocalVLJudge()
+                removed = cli._clean_existing_folder(target, judge, args, spec)
+                judge.close()
+            self.assertEqual(removed, 0)
+            eval_mock.assert_not_called()
 
     def test_end_to_end_clean_existing_and_collect_target(self) -> None:
         img_existing_bad_text = make_png_bytes(500, 500, pattern=3)

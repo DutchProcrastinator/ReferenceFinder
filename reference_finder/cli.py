@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from io import BytesIO
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import sys
-from typing import Sequence
+import threading
+from typing import Any, Callable, Sequence
 
 import httpx
 from PIL import Image
@@ -36,6 +38,62 @@ from .llm_utils import (
 )
 from .search import ImageCandidate, SearchBackendError, iter_search_images
 from .vl_judge import LocalVLJudge, VLMConnectionError, VLVerdict
+
+
+class _DaemonPool:
+    """Lightweight daemon-thread worker pool that never blocks interpreter exit on Ctrl+C."""
+
+    def __init__(self, max_workers: int, *, name_prefix: str = "worker") -> None:
+        self._queue: queue.SimpleQueue[tuple[Future[Any], Callable[..., Any], tuple[Any, ...], dict[str, Any]] | None] = (
+            queue.SimpleQueue()
+        )
+        self._closed = False
+        self._workers: list[threading.Thread] = []
+        for idx in range(max(1, max_workers)):
+            thread = threading.Thread(
+                target=self._run,
+                name=f"{name_prefix}-{idx}",
+                daemon=True,
+            )
+            thread.start()
+            self._workers.append(thread)
+
+    def _run(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            fut, fn, args, kwargs = item
+            if not fut.set_running_or_notify_cancel():
+                continue
+            try:
+                result = fn(*args, **kwargs)
+            except BaseException as exc:
+                fut.set_exception(exc)
+            else:
+                fut.set_result(result)
+
+    def submit(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Future[Any]:
+        fut: Future[Any] = Future()
+        if self._closed:
+            fut.cancel()
+            return fut
+        self._queue.put((fut, fn, args, kwargs))
+        return fut
+
+    def shutdown(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            if item is not None:
+                item[0].cancel()
+        for _ in self._workers:
+            self._queue.put(None)
 
 
 def slugify_folder_name(query: str) -> str:
@@ -306,12 +364,29 @@ def _clean_existing_folder(
     subject_spec: SubjectSpec,
 ) -> int:
     """Re-verify already saved images in ``target_dir`` and delete failing ones."""
+    if not target_dir.is_dir():
+        return 0
     removed = 0
-    for path in sorted(target_dir.iterdir()):
-        if not path.is_file() or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}:
-            continue
+    try:
+        entries = sorted(target_dir.iterdir())
+    except FileNotFoundError:
+        return 0
+    for path in entries:
         try:
+            if not path.is_file() or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}:
+                continue
             data = path.read_bytes()
+        except FileNotFoundError:
+            # File was removed externally while cleanup was running — skip cleanly.
+            continue
+        except OSError:
+            path.unlink(missing_ok=True)
+            removed += 1
+            if args.verbose:
+                print(f"  CLEAN  Removed unreadable image: {path.name}")
+            continue
+
+        try:
             with Image.open(BytesIO(data)) as img:
                 preview_b64, preview_mime = encode_preview(img)
         except Exception:
@@ -569,8 +644,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
             max_candidates=args.max_candidates,
         )
 
-        dl_pool = ThreadPoolExecutor(max_workers=dl_workers)
-        vl_pool = ThreadPoolExecutor(max_workers=vlm_workers) if judge is not None else None
+        dl_pool = _DaemonPool(dl_workers, name_prefix="dl")
+        vl_pool = _DaemonPool(vlm_workers, name_prefix="vlm") if judge is not None else None
         try:
             with httpx.Client(
                 timeout=DEFAULT_DOWNLOAD_TIMEOUT,
@@ -638,7 +713,9 @@ def run_pipeline(args: argparse.Namespace) -> int:
                     active: list[Future[object]] = list(dl_futures.keys()) + list(vl_futures.keys())
                     if not active:
                         break
-                    done, _ = wait(active, return_when=FIRST_COMPLETED)
+                    done, _ = wait(active, timeout=0.5, return_when=FIRST_COMPLETED)
+                    if not done:
+                        continue
 
                     for fut in done:
                         if fut in dl_futures:
@@ -686,9 +763,14 @@ def run_pipeline(args: argparse.Namespace) -> int:
                             if not verdict.accepted:
                                 rejected += 1
                                 flags = _format_reject_flags(verdict)
+                                desc_part = (
+                                    f", desc={verdict.desc_score}/10"
+                                    if subject_spec.user_description
+                                    else ""
+                                )
                                 if args.verbose:
                                     print(
-                                        f"  [{pos}] REJECT ({flags}, score={verdict.score}/10) - {verdict.reason}"
+                                        f"  [{pos}] REJECT ({flags}, score={verdict.score}/10{desc_part}) - {verdict.reason}"
                                     )
                                 if args.save_report:
                                     report_entries.append(
@@ -697,22 +779,28 @@ def run_pipeline(args: argparse.Namespace) -> int:
                                             "status": "rejected",
                                             "flags": flags,
                                             "score": verdict.score,
+                                            "desc_score": verdict.desc_score,
                                             "reason": verdict.reason,
                                         }
                                     )
                                 continue
 
                             if saved < needed:
-                                verdict_info = f"score={verdict.score}/10 - {verdict.reason}"
+                                desc_part = (
+                                    f", desc={verdict.desc_score}/10"
+                                    if subject_spec.user_description
+                                    else ""
+                                )
+                                verdict_info = f"score={verdict.score}/10{desc_part} - {verdict.reason}"
                                 _save_approved(pos, cand, img, verdict_info)
 
                     if saved < needed:
                         _fill_vlm()
                         _fill_downloads()
         finally:
-            dl_pool.shutdown(wait=False, cancel_futures=True)
+            dl_pool.shutdown()
             if vl_pool is not None:
-                vl_pool.shutdown(wait=False, cancel_futures=True)
+                vl_pool.shutdown()
     except KeyboardInterrupt:
         interrupted = True
     except SearchBackendError as exc:

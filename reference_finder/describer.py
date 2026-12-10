@@ -60,8 +60,11 @@ def build_describer_prompt(
         hints.append(
             f"USER DESCRIPTION / CLARIFICATION: {user_description.strip()!r}.\n"
             f"You MUST interpret {query!r} strictly according to this user description (NOT other meanings "
-            "of the word), exclude unrelated meanings in exclude_lookalikes, and make EVERY query in "
-            "search_queries explicitly reflect this clarified meaning so search engines return matching results."
+            "of the word), preserve EVERY intensity/quantity qualifier verbatim (e.g. if the user asked for "
+            "'lots of X' or 'heavy X', require abundant/prominent X in visual_description and explicitly "
+            "reject minimal, sparse, small, or faint amounts of X in exclude_lookalikes), exclude unrelated "
+            "meanings in exclude_lookalikes, and make EVERY query in search_queries explicitly reflect this "
+            "clarified meaning so search engines return matching results."
         )
     if force_scene:
         hints.append(

@@ -7,7 +7,9 @@ from dataclasses import dataclass
 import hashlib
 from io import BytesIO
 from pathlib import Path
+import time
 from typing import Iterable
+import warnings
 
 import httpx
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -139,32 +141,36 @@ def validate_and_prepare_image(
         return None, "empty response"
 
     try:
-        with Image.open(BytesIO(raw_bytes)) as verify_img:
-            verify_img.verify()
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*AVIF.*", category=UserWarning)
+            with Image.open(BytesIO(raw_bytes)) as verify_img:
+                verify_img.verify()
     except (UnidentifiedImageError, OSError, SyntaxError, ValueError):
         return None, "invalid or unsupported image"
 
     try:
-        with Image.open(BytesIO(raw_bytes)) as img:
-            fmt = (img.format or "").upper()
-            if fmt not in FORMAT_TO_EXT:
-                return None, f"unsupported format {fmt or 'unknown'}"
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*AVIF.*", category=UserWarning)
+            with Image.open(BytesIO(raw_bytes)) as img:
+                fmt = (img.format or "").upper()
+                if fmt not in FORMAT_TO_EXT:
+                    return None, f"unsupported format {fmt or 'unknown'}"
 
-            if not allow_animated and getattr(img, "is_animated", False):
-                return None, "animated image"
+                if not allow_animated and getattr(img, "is_animated", False):
+                    return None, "animated image"
 
-            oriented = ImageOps.exif_transpose(img)
-            width, height = oriented.size
-            if min(width, height) < min_size:
-                return None, f"too small ({width}x{height} < {min_size}px)"
+                oriented = ImageOps.exif_transpose(img)
+                width, height = oriented.size
+                if min(width, height) < min_size:
+                    return None, f"too small ({width}x{height} < {min_size}px)"
 
-            aspect = max(width / max(height, 1), height / max(width, 1))
-            if aspect > max_aspect:
-                return None, f"extreme aspect ratio ({aspect:.1f})"
+                aspect = max(width / max(height, 1), height / max(width, 1))
+                if aspect > max_aspect:
+                    return None, f"extreme aspect ratio ({aspect:.1f})"
 
-            sha256 = hashlib.sha256(raw_bytes).hexdigest()
-            dhash = compute_dhash(oriented)
-            preview_b64, preview_mime = encode_preview(oriented, max_side=preview_max_side)
+                sha256 = hashlib.sha256(raw_bytes).hexdigest()
+                dhash = compute_dhash(oriented)
+                preview_b64, preview_mime = encode_preview(oriented, max_side=preview_max_side)
     except Exception as exc:
         return None, f"image decode error: {exc}"
 
@@ -191,12 +197,14 @@ def download_candidate(
     min_size: int = 400,
     max_aspect: float = 4.0,
     max_bytes: int = 25 * 1024 * 1024,
+    max_seconds: float = 10.0,
     allow_animated: bool = False,
     seen_sha256: set[str] | None = None,
     seen_dhashes: Iterable[int] = (),
     dhash_threshold: int = 5,
 ) -> tuple[DownloadedImage | None, str | None]:
     """Download an image URL, validate dimensions/format, and check duplicates."""
+    deadline = time.monotonic() + max_seconds
     try:
         with client.stream("GET", url, headers=DEFAULT_HEADERS, follow_redirects=True) as resp:
             if resp.status_code >= 400:
@@ -215,6 +223,8 @@ def download_candidate(
             chunks: list[bytes] = []
             total = 0
             for chunk in resp.iter_bytes():
+                if time.monotonic() > deadline:
+                    return None, "download timed out"
                 total += len(chunk)
                 if total > max_bytes:
                     return None, "exceeds max file size"

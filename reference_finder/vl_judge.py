@@ -45,6 +45,7 @@ class VLVerdict:
     raw_text: str = ""
     is_excluded_lookalike: bool = False
     matches_description: bool = True
+    desc_score: int = 10
     has_people: bool = False
     has_effects: bool = False
     orientation: str = "upright"
@@ -157,20 +158,23 @@ def build_judge_prompt(
             "and unobstructed (false if any part is cropped/cut off, blocked, or obscured)."
         )
     user_desc_header = (
-        f"REQUIRED user description (MUST ALL be clearly visible): {user_desc}\n"
+        f"REQUIRED user description (MUST match EVERY word, quantity, and intensity): {user_desc}\n"
         if user_desc
         else ""
     )
     match_rule = (
-        f"1. item, match & desc_match: Name what is ACTUALLY visible in 2-5 words. "
-        f"match=true ONLY if strictly {subject!r}. "
-        f"desc_match=true ONLY if EVERY detail of {user_desc!r} is clearly and unmistakably visible "
-        "(false if a requested element is missing, faint, barely visible, or only weaker moisture/sweat droplets)."
+        f"1. item, desc_obs, desc_score, desc_match & match: "
+        f"First state what is shown in item (2-5 words) and objectively state in desc_obs (3-6 words) "
+        f"the ACTUAL visible amount/intensity compared to {user_desc!r} (e.g. 'tiny smear on lip' vs 'thick heavy coverage across face'). "
+        f"Then rate desc_score 1-10 strictly: 1-4=missing/wrong, 5-6=weak/sparse/minimal/far less than requested "
+        f"(e.g. small amount or faint droplets when 'lots/heavy' was requested), 7=moderate/borderline, "
+        f"8-10=strong, abundant, unmistakable match to EVERY qualifier in {user_desc!r}. "
+        f"Set desc_match=true ONLY if desc_score>=8. Set match=true ONLY if strictly {subject!r} AND desc_match=true."
         if user_desc
         else f"1. item & match: Name what is ACTUALLY visible in 2-5 words. match=true ONLY if strictly {subject!r} "
         "matching the expected appearance above."
     )
-    desc_match_json = ',"desc_match":true' if user_desc else ""
+    desc_match_json = ',"desc_obs":"3-6 words","desc_score":8,"desc_match":true' if user_desc else ""
     excl_header = f"Exclude lookalikes (MUST REJECT): {excl_text}\n" if excl_text else ""
     excl_rule = (
         f"2. lookalike: true if image depicts an excluded variant/cousin item or forbidden feature ({excl_text})."
@@ -381,11 +385,18 @@ class LocalVLJudge:
             default=False,
         )
         if has_user_desc:
-            matches_description = _as_bool(
+            raw_desc_match = _as_bool(
                 parsed.get("desc_match") if "desc_match" in parsed else parsed.get("matches_description"),
                 default=False,
             )
+            if "desc_score" in parsed:
+                desc_score = _as_score(parsed.get("desc_score"))
+            else:
+                desc_score = 10 if raw_desc_match else 0
+            min_desc_score = max(8, min_score)
+            matches_description = raw_desc_match and desc_score >= min_desc_score
         else:
+            desc_score = 10
             matches_description = _as_bool(
                 parsed.get("desc_match") if "desc_match" in parsed else parsed.get("matches_description"),
                 default=True,
@@ -477,6 +488,7 @@ class LocalVLJudge:
             raw_text=raw_text,
             is_excluded_lookalike=is_excluded_lookalike,
             matches_description=matches_description,
+            desc_score=desc_score,
             has_people=has_people,
             has_effects=has_effects,
             orientation=raw_orientation or ("upright" if correct_orientation else "other"),
