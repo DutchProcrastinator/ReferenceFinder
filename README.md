@@ -50,6 +50,10 @@ python3 ref_finder.py "apple" -d "red gala apple fruit, whole" -n 20
 # Multi-person/scene query (auto-detects person/scene mode, or force with --scene)
 python3 ref_finder.py "street market" -n 20 --scene
 
+# Dedicated NSFW real-photo sources (PornPics, RedGIFs, Erome, xHamster + DDG) or illustrated/hentai (e621)
+python3 ref_finder.py "bukkake" -n 20 --scene --nsfw
+python3 ref_finder.py "bukkake" -n 20 --scene --nsfw-art
+
 # Ban bad saved images (deletes them and records SHA-256 + dHash in ./images/apple/_banned.json so they are never processed again)
 python3 ref_finder.py -ban "apple" 12, 15, 17
 
@@ -84,6 +88,7 @@ python3 -m unittest discover -s tests -v
 - `--clean-existing`: Re-check saved images in the output folder and delete failing ones before collecting more.
 - `--min-score` / `--min-size`: Minimum VLM score `1–10` (default: `7`) and minimum short-side pixels (default: `400`).
 - `--safesearch`: `off` (default), `moderate`, or `on`.
+- `--nsfw` / `--nsfw-art`: Opt-in dedicated NSFW search sources (also toggleable as **NSFW Real** and **NSFW Art** in the Web GUI). `--nsfw` enables PornPics, RedGIFs, Erome, and xHamster ahead of DuckDuckGo; `--nsfw-art` enables e621 (illustrated/hentai/furry); both can be combined.
 - `--save-report`: Write `_report.json` with accepted, rejected, and skipped candidate URLs.
 - `-j, --workers`: Max parallel VLM workers (default: auto-calculated from free GPU VRAM while reserving at least 4 GiB or 25% of total VRAM as system headroom; falls back to `1` on unknown/remote GPUs).
 - `-v, --verbose`: Show detailed per-candidate `SKIP`, `REJECT`, and `CLEAN` logs (hidden by default so only saved images and summaries print).
@@ -108,7 +113,7 @@ ReferenceFinder/
 │   ├── downloader.py                 # HTTP image fetching, Pillow validation, SHA-256 + dHash dedup, preview encoding
 │   ├── gui.py                        # Zero-dependency localhost Web GUI (`ThreadingHTTPServer` + SSE, auto-refreshing VRAM, gallery ban/top-up)
 │   ├── llm_utils.py                  # Local model discovery, Ollama `/api/tags` & `/api/pull`, unload, VRAM detection, JSON/refusal parsing
-│   ├── search.py                     # Breadth-first multi-source stream (DuckDuckGo, Bing, Openverse, Wikimedia) with adaptive switchover
+│   ├── search.py                     # Breadth-first multi-source stream (DDG, Bing, Openverse, Wikimedia + opt-in NSFW sources) with adaptive switchover
 │   └── vl_judge.py                   # OpenAI-compatible local VLM judge enforcing strict visual acceptance rules
 └── tests/
     └── test_reference_finder.py      # Offline `unittest` suite using `httpx.MockTransport` and synthetic images

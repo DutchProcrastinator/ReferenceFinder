@@ -1393,6 +1393,8 @@ class GUITests(unittest.TestCase):
                     self.assertIn("lb-next", r_home.text)
                     self.assertIn("ArrowLeft", r_home.text)
                     self.assertIn("ArrowRight", r_home.text)
+                    self.assertIn("nsfw-real-check", r_home.text)
+                    self.assertIn("nsfw-art-check", r_home.text)
 
                     r_status = client.get(f"{base}/api/status")
                     self.assertEqual(r_status.status_code, 200)
@@ -1441,6 +1443,176 @@ class GUITests(unittest.TestCase):
                 srv_state.stop_run()
                 server.shutdown()
                 server.server_close()
+
+
+class NSFWSearchBackendTests(unittest.TestCase):
+    def test_resolve_backends_combinations(self) -> None:
+        self.assertEqual(
+            search.resolve_backends(nsfw_real=False, nsfw_illustrated=False),
+            ("duckduckgo", "bing", "openverse", "wikimedia"),
+        )
+        self.assertEqual(
+            search.resolve_backends(nsfw_real=True, nsfw_illustrated=False),
+            ("pornpics", "redgifs", "erome", "xhamster", "duckduckgo"),
+        )
+        self.assertEqual(
+            search.resolve_backends(nsfw_real=False, nsfw_illustrated=True),
+            ("e621", "duckduckgo"),
+        )
+        self.assertEqual(
+            search.resolve_backends(nsfw_real=True, nsfw_illustrated=True),
+            ("pornpics", "redgifs", "erome", "xhamster", "e621", "duckduckgo"),
+        )
+
+    def test_cli_nsfw_flags(self) -> None:
+        args_default = cli.build_parser().parse_args(["bukkake"])
+        self.assertFalse(args_default.nsfw)
+        self.assertFalse(args_default.nsfw_art)
+
+        args_both = cli.build_parser().parse_args(["bukkake", "--nsfw", "--nsfw-art"])
+        self.assertTrue(args_both.nsfw)
+        self.assertTrue(args_both.nsfw_art)
+
+    def test_nsfw_http_backends_offline(self) -> None:
+        token_calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal token_calls
+            host = request.url.host
+            path = request.url.path
+
+            if host == "www.pornpics.com" and path == "/search/srch.php":
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "g_url": "https://www.pornpics.com/galleries/sample-1/",
+                            "t_url": "https://cdni.pornpics.com/300/1/2/3/img1.jpg",
+                            "t_url_460": "https://cdni.pornpics.com/460/1/2/3/img1.jpg",
+                            "desc": "Sample gallery 1",
+                        }
+                    ],
+                )
+
+            if host == "api.redgifs.com" and path == "/v2/auth/temporary":
+                token_calls += 1
+                return httpx.Response(200, json={"token": f"tok-{token_calls}"})
+
+            if host == "api.redgifs.com" and path == "/v2/gifs/search":
+                auth = request.headers.get("authorization", "")
+                if auth != "Bearer tok-1":
+                    return httpx.Response(401, json={"error": "bad token"})
+                return httpx.Response(
+                    200,
+                    json={
+                        "gifs": [
+                            {
+                                "id": "abc123",
+                                "width": 1080,
+                                "height": 1920,
+                                "tags": ["TagA", "TagB"],
+                                "urls": {
+                                    "hd": "https://media.redgifs.com/Abc123-large.jpg",
+                                    "thumbnail": "https://media.redgifs.com/Abc123-small.jpg",
+                                    "html": "https://www.redgifs.com/ifr/abc123",
+                                },
+                            }
+                        ]
+                    },
+                )
+
+            if host == "www.erome.com" and path == "/search":
+                return httpx.Response(
+                    200,
+                    text='<a href="https://www.erome.com/a/Alb123">Album</a>',
+                )
+
+            if host == "www.erome.com" and path == "/a/Alb123":
+                return httpx.Response(
+                    200,
+                    text=(
+                        '<img width="1200" height="900" alt="Erome Photo" '
+                        'class="img-front" data-src="https://s97.erome.com/1/Alb123/pic1.jpg" >'
+                    ),
+                )
+
+            if host == "xhamster.com" and path.startswith("/search/"):
+                payload = json.dumps(
+                    {
+                        "searchResult": {
+                            "videoThumbProps": [
+                                {
+                                    "title": "XH Sample",
+                                    "pageURL": "https://xhamster.com/videos/sample-1",
+                                    "thumbURL": "https://ic-vt-nss.xhcdn.com/small.jpg",
+                                    "imageURL": "https://ic-vt-nss.xhcdn.com/1280x720.jpg",
+                                }
+                            ]
+                        }
+                    }
+                )
+                return httpx.Response(
+                    200,
+                    text=f"<script>window.initials={payload};</script>",
+                )
+
+            if host == "e621.net" and path == "/posts.json":
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "id": 42,
+                            "files": {
+                                "meta": {"ext": "png", "size": 500_000},
+                                "original": {
+                                    "width": 1600,
+                                    "height": 1200,
+                                    "url": "https://static1.e621.net/data/ab/cd/42.png",
+                                },
+                                "preview": {
+                                    "jpg": "https://static1.e621.net/data/preview/ab/cd/42.jpg",
+                                },
+                            },
+                        },
+                        {
+                            "id": 43,
+                            "files": {
+                                "meta": {"ext": "webm", "size": 900_000},
+                                "original": {
+                                    "width": 1280,
+                                    "height": 720,
+                                    "url": "https://static1.e621.net/data/ab/cd/43.webm",
+                                },
+                            },
+                        },
+                    ],
+                )
+
+            return httpx.Response(404)
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as mock_http:
+            stream = search.iter_search_images(
+                "bukkake",
+                backends=("pornpics", "redgifs", "erome", "xhamster", "e621"),
+                max_pages_per_query=1,
+                http_client=mock_http,
+            )
+            results = list(stream)
+
+        by_backend = {c.backend: c for c in results}
+        self.assertEqual(
+            set(by_backend.keys()),
+            {"pornpics", "redgifs", "erome", "xhamster", "e621"},
+        )
+        self.assertEqual(by_backend["pornpics"].url, "https://cdni.pornpics.com/1280/1/2/3/img1.jpg")
+        self.assertEqual(by_backend["redgifs"].url, "https://media.redgifs.com/Abc123-large.jpg")
+        self.assertEqual(token_calls, 1)
+        self.assertEqual(by_backend["erome"].url, "https://s97.erome.com/1/Alb123/pic1.jpg")
+        self.assertEqual(by_backend["erome"].width, 1200)
+        self.assertEqual(by_backend["xhamster"].url, "https://ic-vt-nss.xhcdn.com/1280x720.jpg")
+        self.assertEqual(by_backend["e621"].url, "https://static1.e621.net/data/ab/cd/42.png")
+        # Ensure .webm post from e621 was filtered out.
+        self.assertEqual(len(results), 5)
 
 
 if __name__ == "__main__":

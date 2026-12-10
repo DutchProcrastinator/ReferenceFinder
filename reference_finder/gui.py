@@ -330,6 +330,10 @@ class GUIState:
         safesearch = str(payload.get("safesearch") or "off").strip().lower()
         if safesearch in {"off", "moderate", "on"}:
             argv.extend(["--safesearch", safesearch])
+        if payload.get("nsfw_real") or payload.get("nsfw"):
+            argv.append("--nsfw")
+        if payload.get("nsfw_illustrated") or payload.get("nsfw_art"):
+            argv.append("--nsfw-art")
         if payload.get("allow_multiple"):
             argv.append("--allow-multiple")
         if payload.get("allow_people"):
@@ -846,7 +850,7 @@ GUI_HTML = r"""<!DOCTYPE html>
         <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:6px;">
           <div style="display:flex;justify-content:space-between;"><span>Loaded in VRAM</span><span id="loaded-models" class="mono" style="color:var(--fg);">None</span></div>
           <div style="display:flex;justify-content:space-between;"><span>Auto Workers</span><span id="rec-workers" class="mono" style="color:var(--fg);">1</span></div>
-          <div style="display:flex;justify-content:space-between;"><span>Sources</span><span style="color:var(--fg);">DDG · Bing · OV · WM</span></div>
+          <div style="display:flex;justify-content:space-between;gap:8px;"><span>Sources</span><span id="active-sources-label" style="color:var(--fg);text-align:right;">DDG · Bing · OV · WM</span></div>
         </div>
       </aside>
 
@@ -890,6 +894,14 @@ GUI_HTML = r"""<!DOCTYPE html>
               <label class="check-pill">
                 <input id="nobg-check" type="checkbox" />
                 <span>Plain / White BG</span>
+              </label>
+              <label class="check-pill" title="Enable NSFW real-photo sources: PornPics, RedGIFs, Erome, xHamster (+ DDG fallback)">
+                <input id="nsfw-real-check" type="checkbox" />
+                <span>NSFW Real</span>
+              </label>
+              <label class="check-pill" title="Enable NSFW illustrated/hentai/furry source: e621 (+ DDG fallback)">
+                <input id="nsfw-art-check" type="checkbox" />
+                <span>NSFW Art</span>
               </label>
             </div>
 
@@ -1335,6 +1347,8 @@ GUI_HTML = r"""<!DOCTYPE html>
         min_score: parseInt($('score-range').value, 10),
         min_size: parseInt($('minsize-input').value || '400', 10),
         safesearch: $('safesearch-select').value,
+        nsfw_real: $('nsfw-real-check').checked,
+        nsfw_illustrated: $('nsfw-art-check').checked,
         allow_multiple: $('allow-multi-check').checked,
         allow_people: $('allow-people-check').checked,
         keep_loaded: $('keep-loaded-check').checked,
@@ -1418,6 +1432,23 @@ GUI_HTML = r"""<!DOCTYPE html>
       $('btn-advanced').textContent = hidden ? 'Advanced ▾' : 'Advanced ▴';
     });
     $('btn-toggle-log').addEventListener('click', () => $('verbose-log').classList.toggle('hidden'));
+    function updateSourcesLabel() {
+      const realOn = $('nsfw-real-check').checked;
+      const artOn = $('nsfw-art-check').checked;
+      const parts = [];
+      if (realOn) parts.push('PornPics', 'RedGIFs', 'Erome', 'xHamster');
+      if (artOn) parts.push('e621');
+      if (parts.length) {
+        parts.push('DDG');
+        $('active-sources-label').textContent = parts.join(' · ');
+      } else {
+        $('active-sources-label').textContent = 'DDG · Bing · OV · WM';
+      }
+    }
+
+    $('nsfw-real-check').addEventListener('change', updateSourcesLabel);
+    $('nsfw-art-check').addEventListener('change', updateSourcesLabel);
+
     $('btn-run').addEventListener('click', () => startRun(false));
     $('btn-topup').addEventListener('click', () => startRun(false));
     $('btn-clean').addEventListener('click', () => startRun(true));

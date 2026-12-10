@@ -50,7 +50,12 @@ from .llm_utils import (
     is_local_url,
     recommend_vlm_workers,
 )
-from .search import ImageCandidate, SearchBackendError, iter_search_images
+from .search import (
+    ImageCandidate,
+    SearchBackendError,
+    iter_search_images,
+    resolve_backends,
+)
 from .vl_judge import LocalVLJudge, VLMConnectionError, VLVerdict
 
 
@@ -276,6 +281,22 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("off", "moderate", "on"),
         default="off",
         help="Search SafeSearch setting (default: off).",
+    )
+    parser.add_argument(
+        "--nsfw",
+        action="store_true",
+        help=(
+            "Enable dedicated NSFW real-photo sources (PornPics, RedGIFs, Erome, xHamster) "
+            "ahead of DuckDuckGo."
+        ),
+    )
+    parser.add_argument(
+        "--nsfw-art",
+        action="store_true",
+        help=(
+            "Enable dedicated NSFW illustrated/hentai/furry sources (e621) "
+            "ahead of DuckDuckGo (can be combined with --nsfw)."
+        ),
     )
     parser.add_argument(
         "--region",
@@ -770,10 +791,20 @@ def run_pipeline(
 
     dl_workers = max(4, vlm_workers * 2)
 
+    nsfw_real = bool(getattr(args, "nsfw", False))
+    nsfw_illustrated = bool(getattr(args, "nsfw_art", False))
+    active_backends = resolve_backends(
+        nsfw_real=nsfw_real,
+        nsfw_illustrated=nsfw_illustrated,
+    )
+
     print(
-        f"Searching for {args.query!r} (safesearch={args.safesearch}) -> "
+        f"Searching for {args.query!r} (safesearch={args.safesearch}, "
+        f"sources={','.join(active_backends)}) -> "
         f"saving {needed} more approved image(s) into {target_dir}/"
     )
+    if nsfw_real or nsfw_illustrated:
+        _emit("log", message=f"NSFW sources enabled: {', '.join(active_backends)}")
 
     saved = 0
     skipped = 0
@@ -883,6 +914,7 @@ def run_pipeline(
             safesearch=args.safesearch,
             region=args.region,
             extra_queries=extra_queries,
+            backends=active_backends,
             max_candidates=args.max_candidates,
         )
 

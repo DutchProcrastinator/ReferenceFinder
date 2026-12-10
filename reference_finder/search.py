@@ -3,16 +3,42 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 import inspect
+import json
+import re
 from typing import Any, Iterator
+from urllib.parse import quote
 
 import httpx
 
 
 DEFAULT_BACKENDS: tuple[str, ...] = ("duckduckgo", "bing", "openverse", "wikimedia")
+NSFW_REAL_BACKENDS: tuple[str, ...] = ("pornpics", "redgifs", "erome", "xhamster")
+NSFW_ILLUSTRATED_BACKENDS: tuple[str, ...] = ("e621",)
 DDGS_BACKENDS: frozenset[str] = frozenset({"duckduckgo", "bing"})
 API_USER_AGENT = "ReferenceFinder/0.1 (local visual reference CLI)"
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0"
+)
+
+
+def resolve_backends(
+    *,
+    nsfw_real: bool = False,
+    nsfw_illustrated: bool = False,
+) -> tuple[str, ...]:
+    """Return the ordered search backend list for the requested source mode."""
+    if not nsfw_real and not nsfw_illustrated:
+        return DEFAULT_BACKENDS
+    ordered: list[str] = []
+    if nsfw_real:
+        ordered.extend(NSFW_REAL_BACKENDS)
+    if nsfw_illustrated:
+        ordered.extend(NSFW_ILLUSTRATED_BACKENDS)
+    ordered.append("duckduckgo")
+    return tuple(ordered)
 
 
 @dataclass(slots=True)
@@ -209,6 +235,330 @@ def _search_wikimedia(
     return out
 
 
+_PORNPICS_SIZE_RE = re.compile(r"/(?:300|460)/")
+_EROME_ALBUM_RE = re.compile(r'href="(https://www\.erome\.com/a/[A-Za-z0-9]+)"')
+_EROME_IMG_TAG_RE = re.compile(r'<img\b[^>]*class="[^"]*\bimg-front\b[^"]*"[^>]*>', re.IGNORECASE)
+_HTML_ATTR_RE = re.compile(r'([a-zA-Z0-9_-]+)\s*=\s*"([^"]*)"')
+_XHAMSTER_INITIALS_RE = re.compile(r"window\.initials\s*=\s*(\{.*?\});\s*</script>", re.DOTALL)
+_IMAGE_URL_EXT_RE = re.compile(r"\.(?:jpe?g|png|webp)(?:\?|$)", re.IGNORECASE)
+
+
+def _search_pornpics(
+    http: httpx.Client,
+    query: str,
+    *,
+    page: int,
+    page_size: int = 20,
+) -> list[dict[str, Any]]:
+    """Query PornPics JSON search and upgrade gallery thumbnails to direct 1280px JPEGs."""
+    limit = min(40, max(1, page_size))
+    offset = (page - 1) * limit
+    resp = http.get(
+        "https://www.pornpics.com/search/srch.php",
+        params={"q": query, "limit": str(limit), "offset": str(offset)},
+        headers={"User-Agent": BROWSER_USER_AGENT},
+        timeout=8.0,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    if not isinstance(payload, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        thumb = str(item.get("t_url_460") or item.get("t_url") or "").strip()
+        if not thumb:
+            continue
+        full_url = _PORNPICS_SIZE_RE.sub("/1280/", thumb, count=1)
+        out.append(
+            {
+                "image": full_url,
+                "title": str(item.get("desc") or ""),
+                "url": str(item.get("g_url") or ""),
+                "width": None,
+                "height": None,
+                "thumbnail": str(item.get("t_url") or thumb),
+            }
+        )
+    return out
+
+
+def _get_redgifs_token(http: httpx.Client, token_cache: dict[str, str], *, force: bool = False) -> str:
+    if not force and token_cache.get("token"):
+        return token_cache["token"]
+    resp = http.get(
+        "https://api.redgifs.com/v2/auth/temporary",
+        headers={"User-Agent": BROWSER_USER_AGENT},
+        timeout=8.0,
+    )
+    resp.raise_for_status()
+    token = str((resp.json() or {}).get("token") or "").strip()
+    if not token:
+        raise RuntimeError("RedGIFs temporary auth endpoint returned no token.")
+    token_cache["token"] = token
+    return token
+
+
+def _search_redgifs(
+    http: httpx.Client,
+    query: str,
+    *,
+    page: int,
+    page_size: int = 40,
+    token_cache: dict[str, str],
+) -> list[dict[str, Any]]:
+    """Query RedGIFs v2 image search (``type=i``) using a free temporary Bearer token."""
+    count = min(80, max(1, page_size))
+    token = _get_redgifs_token(http, token_cache)
+    params = {
+        "search_text": query,
+        "type": "i",
+        "count": str(count),
+        "page": str(page),
+    }
+    resp = http.get(
+        "https://api.redgifs.com/v2/gifs/search",
+        params=params,
+        headers={
+            "User-Agent": BROWSER_USER_AGENT,
+            "Authorization": f"Bearer {token}",
+        },
+        timeout=8.0,
+    )
+    if resp.status_code == 401:
+        token = _get_redgifs_token(http, token_cache, force=True)
+        resp = http.get(
+            "https://api.redgifs.com/v2/gifs/search",
+            params=params,
+            headers={
+                "User-Agent": BROWSER_USER_AGENT,
+                "Authorization": f"Bearer {token}",
+            },
+            timeout=8.0,
+        )
+    resp.raise_for_status()
+    payload = resp.json()
+    gifs = payload.get("gifs") if isinstance(payload, dict) else None
+    if not isinstance(gifs, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in gifs:
+        if not isinstance(item, dict):
+            continue
+        urls = item.get("urls") or {}
+        if not isinstance(urls, dict):
+            continue
+        image_url = str(urls.get("hd") or urls.get("sd") or urls.get("poster") or "").strip()
+        if not image_url or not _IMAGE_URL_EXT_RE.search(image_url):
+            continue
+        tags = item.get("tags") or []
+        title = " ".join(str(t) for t in tags if t) if isinstance(tags, list) else str(item.get("id") or "")
+        out.append(
+            {
+                "image": image_url,
+                "title": title,
+                "url": str(urls.get("html") or ""),
+                "width": item.get("width"),
+                "height": item.get("height"),
+                "thumbnail": str(urls.get("thumbnail") or ""),
+            }
+        )
+    return out
+
+
+def _search_erome(
+    http: httpx.Client,
+    query: str,
+    *,
+    page: int,
+    max_albums: int = 6,
+) -> list[dict[str, Any]]:
+    """Search Erome albums and parse direct ``img-front`` image URLs from top albums."""
+    resp = http.get(
+        "https://www.erome.com/search",
+        params={"q": query, "page": str(page)},
+        headers={"User-Agent": BROWSER_USER_AGENT},
+        timeout=8.0,
+    )
+    resp.raise_for_status()
+    album_urls = list(dict.fromkeys(_EROME_ALBUM_RE.findall(resp.text)))
+    if not album_urls:
+        return []
+
+    out: list[dict[str, Any]] = []
+    for album_url in album_urls[: max(1, max_albums)]:
+        try:
+            album_resp = http.get(
+                album_url,
+                headers={"User-Agent": BROWSER_USER_AGENT, "Referer": "https://www.erome.com/"},
+                timeout=8.0,
+            )
+            album_resp.raise_for_status()
+        except Exception:
+            continue
+        for tag_html in _EROME_IMG_TAG_RE.findall(album_resp.text):
+            attrs = {k.lower(): v for k, v in _HTML_ATTR_RE.findall(tag_html)}
+            image_url = (attrs.get("data-src") or attrs.get("src") or "").strip()
+            if not image_url or not image_url.startswith("http"):
+                continue
+            if not _IMAGE_URL_EXT_RE.search(image_url):
+                continue
+            out.append(
+                {
+                    "image": image_url,
+                    "title": attrs.get("alt", ""),
+                    "url": album_url,
+                    "width": attrs.get("width"),
+                    "height": attrs.get("height"),
+                    "thumbnail": "",
+                }
+            )
+    return out
+
+
+def _search_xhamster(
+    http: httpx.Client,
+    query: str,
+    *,
+    page: int,
+) -> list[dict[str, Any]]:
+    """Parse xHamster search page ``window.initials`` for high-resolution image thumbnails."""
+    encoded_q = quote(query.strip(), safe="")
+    if not encoded_q:
+        return []
+    resp = http.get(
+        f"https://xhamster.com/search/{encoded_q}",
+        params={"type": "photos", "page": str(page)},
+        headers={"User-Agent": BROWSER_USER_AGENT},
+        timeout=8.0,
+    )
+    resp.raise_for_status()
+    match = _XHAMSTER_INITIALS_RE.search(resp.text)
+    if not match:
+        return []
+    try:
+        initials = json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return []
+    search_result = initials.get("searchResult") if isinstance(initials, dict) else None
+    if not isinstance(search_result, dict):
+        return []
+
+    items: list[dict[str, Any]] = []
+    for key in ("photoThumbProps", "galleryThumbProps", "videoThumbProps"):
+        candidate_list = search_result.get(key)
+        if isinstance(candidate_list, list):
+            items.extend(x for x in candidate_list if isinstance(x, dict))
+
+    out: list[dict[str, Any]] = []
+    for item in items:
+        image_url = str(
+            item.get("imageURL") or item.get("thumbBig") or item.get("thumbURL") or ""
+        ).strip()
+        if not image_url or not image_url.startswith("http"):
+            continue
+        out.append(
+            {
+                "image": image_url,
+                "title": str(item.get("title") or ""),
+                "url": str(item.get("pageURL") or ""),
+                "width": None,
+                "height": None,
+                "thumbnail": str(item.get("thumbURL") or ""),
+            }
+        )
+    return out
+
+
+def _search_e621(
+    http: httpx.Client,
+    query: str,
+    *,
+    page: int,
+    page_size: int = 40,
+) -> list[dict[str, Any]]:
+    """Query e621 public JSON posts API for illustrated/hentai/furry references."""
+    words = [w for w in re.sub(r"[^\w\s-]", " ", query.lower()).split() if w]
+    if not words:
+        return []
+    tags = " ".join(words[:4])
+    limit = min(75, max(1, page_size))
+    resp = http.get(
+        "https://e621.net/posts.json",
+        params={"tags": tags, "limit": str(limit), "page": str(page)},
+        headers={"User-Agent": API_USER_AGENT},
+        timeout=8.0,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    if isinstance(payload, dict):
+        posts = payload.get("posts") or []
+    elif isinstance(payload, list):
+        posts = payload
+    else:
+        return []
+
+    out: list[dict[str, Any]] = []
+    skip_exts = {"webm", "mp4", "gif", "swf"}
+    for post in posts:
+        if not isinstance(post, dict):
+            continue
+        post_id = post.get("id")
+        image_url = ""
+        thumb_url = ""
+        width: Any = None
+        height: Any = None
+        ext = ""
+
+        files_obj = post.get("files")
+        file_obj = post.get("file")
+        if isinstance(files_obj, dict):
+            meta = files_obj.get("meta") if isinstance(files_obj.get("meta"), dict) else {}
+            ext = str(meta.get("ext") or "").lower()
+            if ext in skip_exts:
+                continue
+            orig = files_obj.get("original") if isinstance(files_obj.get("original"), dict) else {}
+            sample = files_obj.get("sample") if isinstance(files_obj.get("sample"), dict) else {}
+            preview = files_obj.get("preview") if isinstance(files_obj.get("preview"), dict) else {}
+            size_bytes = _safe_int(meta.get("size")) or 0
+            if size_bytes > 15_000_000 and sample.get("jpg"):
+                image_url = str(sample.get("jpg") or "").strip()
+                width, height = sample.get("width"), sample.get("height")
+            else:
+                image_url = str(orig.get("url") or sample.get("jpg") or "").strip()
+                width, height = orig.get("width") or sample.get("width"), orig.get("height") or sample.get("height")
+            thumb_url = str(preview.get("jpg") or "").strip()
+        elif isinstance(file_obj, dict):
+            ext = str(file_obj.get("ext") or "").lower()
+            if ext in skip_exts:
+                continue
+            sample_obj = post.get("sample") if isinstance(post.get("sample"), dict) else {}
+            preview_obj = post.get("preview") if isinstance(post.get("preview"), dict) else {}
+            size_bytes = _safe_int(file_obj.get("size")) or 0
+            if size_bytes > 15_000_000 and sample_obj.get("url"):
+                image_url = str(sample_obj.get("url") or "").strip()
+                width, height = sample_obj.get("width"), sample_obj.get("height")
+            else:
+                image_url = str(file_obj.get("url") or sample_obj.get("url") or "").strip()
+                width, height = file_obj.get("width"), file_obj.get("height")
+            thumb_url = str(preview_obj.get("url") or "").strip()
+
+        if not image_url:
+            continue
+        out.append(
+            {
+                "image": image_url,
+                "title": f"e621 #{post_id}" if post_id is not None else "e621",
+                "url": f"https://e621.net/posts/{post_id}" if post_id is not None else "",
+                "width": width,
+                "height": height,
+                "thumbnail": thumb_url,
+            }
+        )
+    return out
+
+
 class CandidateStream:
     """Controllable breadth-first multi-source candidate stream.
 
@@ -271,13 +621,21 @@ class CandidateStream:
         return next(self._gen)
 
     def _run(self) -> Iterator[ImageCandidate]:
-        ddgs_cls = _import_ddgs()
-        params = inspect.signature(ddgs_cls.images).parameters
-        supports_page = _accepts_kwarg(params, "page")
-        supports_backend = _accepts_kwarg(params, "backend")
+        requested = list(self._requested_backends or DEFAULT_BACKENDS)
+        needs_ddgs = any(b in DDGS_BACKENDS for b in requested)
+
+        ddgs_cls: type[Any] | None = None
+        params: Mapping[str, inspect.Parameter] = {}
+        supports_page = True
+        supports_backend = True
+        if needs_ddgs:
+            ddgs_cls = _import_ddgs()
+            params = inspect.signature(ddgs_cls.images).parameters
+            supports_page = _accepts_kwarg(params, "page")
+            supports_backend = _accepts_kwarg(params, "backend")
 
         if supports_backend:
-            backend_list: list[str | None] = list(self._requested_backends or DEFAULT_BACKENDS)
+            backend_list: list[str | None] = list(requested)
         else:
             # Legacy or custom DDGS fake without a ``backend`` parameter: single ddgs pass.
             backend_list = [None]
@@ -287,14 +645,16 @@ class CandidateStream:
         any_query_succeeded = False
         first_error: Exception | None = None
         exhausted_pairs: set[tuple[str | None, str]] = set()
+        redgifs_token_cache: dict[str, str] = {}
 
         owns_http = self._external_http is None
         http = self._external_http or httpx.Client(
             timeout=httpx.Timeout(connect=5.0, read=8.0, write=5.0, pool=5.0),
             follow_redirects=True,
         )
+        ddgs_ctx = ddgs_cls() if ddgs_cls is not None else nullcontext(None)
         try:
-            with ddgs_cls() as ddgs_client:
+            with ddgs_ctx as ddgs_client:
                 max_rounds = self.max_pages_per_query if supports_page else 1
                 for page in range(1, max_rounds + 1):
                     any_active_this_round = False
@@ -329,6 +689,41 @@ class CandidateStream:
                                         current_query,
                                         page=page,
                                         page_size=25,
+                                    )
+                                elif backend == "pornpics":
+                                    raw_results = _search_pornpics(
+                                        http,
+                                        current_query,
+                                        page=page,
+                                        page_size=20,
+                                    )
+                                elif backend == "redgifs":
+                                    raw_results = _search_redgifs(
+                                        http,
+                                        current_query,
+                                        page=page,
+                                        page_size=40,
+                                        token_cache=redgifs_token_cache,
+                                    )
+                                elif backend == "erome":
+                                    raw_results = _search_erome(
+                                        http,
+                                        current_query,
+                                        page=page,
+                                        max_albums=6,
+                                    )
+                                elif backend == "xhamster":
+                                    raw_results = _search_xhamster(
+                                        http,
+                                        current_query,
+                                        page=page,
+                                    )
+                                elif backend == "e621":
+                                    raw_results = _search_e621(
+                                        http,
+                                        current_query,
+                                        page=page,
+                                        page_size=40,
                                     )
                                 elif supports_page:
                                     raw_results = _call_images_api(
