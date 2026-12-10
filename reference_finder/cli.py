@@ -13,6 +13,7 @@ import queue
 import re
 import sys
 import threading
+import time
 from typing import Any, Callable, Sequence
 
 import httpx
@@ -38,6 +39,12 @@ from .llm_utils import (
 )
 from .search import ImageCandidate, SearchBackendError, iter_search_images
 from .vl_judge import LocalVLJudge, VLMConnectionError, VLVerdict
+
+
+BATCH_MAX_CONSECUTIVE_MISSES = 20
+BATCH_MAX_STALL_SECONDS = 30.0
+BATCH_MIN_TRIED_FOR_STALL = 8
+BACKEND_MAX_COLD_QUERIES = 2
 
 
 class _DaemonPool:
@@ -588,6 +595,12 @@ def run_pipeline(args: argparse.Namespace) -> int:
     report_entries: list[dict[str, object]] = []
     inflight_sha256: set[str] = set()
     inflight_dhashes: list[int] = []
+    last_seen_backend = ""
+    batch_key: tuple[str, str] | None = None
+    batch_misses = 0
+    batch_saved = 0
+    batch_last_hit_at = time.monotonic()
+    backend_cold_queries: dict[str, int] = {}
 
     def _is_duplicate(img: DownloadedImage) -> str | None:
         if img.sha256 in seen_sha256 or img.sha256 in inflight_sha256:
@@ -658,8 +671,62 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 stream_exhausted = False
                 max_ready_backlog = max(4, vlm_workers * 2)
 
+                def _note_batch_outcome(cand: ImageCandidate, *, kept: bool) -> None:
+                    nonlocal batch_key, batch_misses, batch_saved, batch_last_hit_at
+                    if not cand.backend or not hasattr(candidate_stream, "skip_current_query"):
+                        return
+                    key = (cand.backend, cand.search_query)
+                    if key != batch_key:
+                        batch_key = key
+                        batch_misses = 0
+                        batch_saved = 0
+                        batch_last_hit_at = time.monotonic()
+                    if kept:
+                        batch_saved += 1
+                        batch_misses = 0
+                        batch_last_hit_at = time.monotonic()
+                        backend_cold_queries[cand.backend] = 0
+                        return
+
+                    batch_misses += 1
+                    elapsed = time.monotonic() - batch_last_hit_at
+                    too_many_misses = batch_misses >= BATCH_MAX_CONSECUTIVE_MISSES
+                    stalled = (
+                        batch_misses >= BATCH_MIN_TRIED_FOR_STALL
+                        and elapsed >= BATCH_MAX_STALL_SECONDS
+                    )
+                    if not (too_many_misses or stalled):
+                        return
+
+                    candidate_stream.skip_current_query()
+                    # Drop buffered candidates from the same cold (backend, query) batch.
+                    for idx_q in range(len(ready_queue)):
+                        entry = ready_queue.popleft()
+                        if (entry[1].backend, entry[1].search_query) != key:
+                            ready_queue.append(entry)
+                    if batch_saved == 0:
+                        cold_count = backend_cold_queries.get(cand.backend, 0) + 1
+                        backend_cold_queries[cand.backend] = cold_count
+                        if cold_count >= BACKEND_MAX_COLD_QUERIES and hasattr(
+                            candidate_stream, "skip_current_backend"
+                        ):
+                            candidate_stream.skip_current_backend(cand.backend)
+                            print(
+                                f"  Switching away from low-yield source {cand.backend!r} -> trying next source"
+                            )
+                        elif args.verbose:
+                            print(
+                                f"  Switching query (low yield on {cand.backend} / {cand.search_query!r})"
+                            )
+                    elif args.verbose:
+                        print(
+                            f"  Switching query (cold streak on {cand.backend} / {cand.search_query!r})"
+                        )
+                    batch_misses = 0
+                    batch_last_hit_at = time.monotonic()
+
                 def _fill_downloads() -> None:
-                    nonlocal inspected, stream_exhausted
+                    nonlocal inspected, stream_exhausted, last_seen_backend
                     while (
                         not stream_exhausted
                         and saved < needed
@@ -671,6 +738,10 @@ def run_pipeline(args: argparse.Namespace) -> int:
                         except StopIteration:
                             stream_exhausted = True
                             break
+                        if cand.backend and cand.backend != last_seen_backend:
+                            if last_seen_backend:
+                                print(f"  Switching search source -> {cand.backend}")
+                            last_seen_backend = cand.backend
                         inspected += 1
                         pos = inspected
                         fut = dl_pool.submit(
@@ -723,14 +794,17 @@ def run_pipeline(args: argparse.Namespace) -> int:
                             img, skip_reason = fut.result()
                             if img is None:
                                 _record_skip(pos, cand, skip_reason or "download failed")
+                                _note_batch_outcome(cand, kept=False)
                                 continue
                             dup_reason = _is_duplicate(img)
                             if dup_reason is not None:
                                 _record_skip(pos, cand, dup_reason)
+                                _note_batch_outcome(cand, kept=False)
                                 continue
                             if judge is None:
                                 if saved < needed:
                                     _save_approved(pos, cand, img, f"{img.width}x{img.height}")
+                                    _note_batch_outcome(cand, kept=True)
                             else:
                                 ready_queue.append((pos, cand, img))
                         elif fut in vl_futures:
@@ -783,6 +857,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                                             "reason": verdict.reason,
                                         }
                                     )
+                                _note_batch_outcome(cand, kept=False)
                                 continue
 
                             if saved < needed:
@@ -793,6 +868,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                                 )
                                 verdict_info = f"score={verdict.score}/10{desc_part} - {verdict.reason}"
                                 _save_approved(pos, cand, img, verdict_info)
+                                _note_batch_outcome(cand, kept=True)
 
                     if saved < needed:
                         _fill_vlm()

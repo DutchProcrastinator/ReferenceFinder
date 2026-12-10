@@ -148,22 +148,103 @@ class SearchTests(unittest.TestCase):
                     ]
                 return []
 
-        with patch("reference_finder.search._import_ddgs", return_value=FakeDDGSKwargs):
-            results = list(search.iter_search_images("coffee mug", safesearch="off"))
+        def api_handler(request: httpx.Request) -> httpx.Response:
+            if "api.openverse.org" in str(request.url):
+                if request.url.params.get("page") == "1":
+                    return httpx.Response(
+                        200,
+                        json={"results": [{"url": "https://example.com/ov_p1.jpg", "title": "mug"}]},
+                    )
+                return httpx.Response(200, json={"results": []})
+            if "commons.wikimedia.org" in str(request.url):
+                if request.url.params.get("gsroffset") == "0":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "query": {
+                                "pages": {
+                                    "1": {
+                                        "title": "File:Mug.jpg",
+                                        "imageinfo": [
+                                            {"url": "https://example.com/wm_p1.jpg", "mime": "image/jpeg"}
+                                        ],
+                                    }
+                                }
+                            }
+                        },
+                    )
+                return httpx.Response(200, json={"query": {"pages": {}}})
+            return httpx.Response(404)
 
+        mock_http = httpx.Client(transport=httpx.MockTransport(api_handler))
+        with patch("reference_finder.search._import_ddgs", return_value=FakeDDGSKwargs):
+            results = list(
+                search.iter_search_images("coffee mug", safesearch="off", http_client=mock_http)
+            )
+        mock_http.close()
+
+        # Breadth-first across all 4 sources: page 1 of ddg -> bing -> openverse -> wikimedia, then page 2.
         self.assertEqual(
             [r.url for r in results],
             [
                 "https://example.com/ddg_p1.jpg",
-                "https://example.com/ddg_p2.jpg",
                 "https://example.com/bing_p1.jpg",
+                "https://example.com/ov_p1.jpg",
+                "https://example.com/wm_p1.jpg",
+                "https://example.com/ddg_p2.jpg",
             ],
         )
-        # Verify safesearch, max_results, page, and both backends were forwarded despite **kwargs signature.
+        self.assertEqual([r.backend for r in results], ["duckduckgo", "bing", "openverse", "wikimedia", "duckduckgo"])
+        # Verify safesearch, max_results, page, and both ddgs backends were forwarded despite **kwargs signature.
         self.assertTrue(any(c.get("backend") == "duckduckgo" and c.get("page") == 2 for c in calls))
         self.assertTrue(any(c.get("backend") == "bing" and c.get("page") == 1 for c in calls))
         self.assertTrue(all(c.get("safesearch") == "off" for c in calls))
         self.assertTrue(all(c.get("max_results") == 100 for c in calls))
+
+    def test_candidate_stream_skip_current_query_and_backend(self) -> None:
+        class FakeDDGSMulti:
+            def __enter__(self) -> "FakeDDGSMulti":
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                return None
+
+            def images(self, query: str, **kwargs: object) -> list[dict[str, object]]:
+                backend = kwargs.get("backend")
+                page = kwargs.get("page")
+                if page != 1:
+                    return []
+                if backend == "duckduckgo" and query == "q1":
+                    return [
+                        {"image": "https://example.com/ddg_q1_1.jpg"},
+                        {"image": "https://example.com/ddg_q1_2.jpg"},
+                        {"image": "https://example.com/ddg_q1_3.jpg"},
+                    ]
+                if backend == "duckduckgo" and query == "q2":
+                    return [{"image": "https://example.com/ddg_q2_1.jpg"}]
+                if backend == "bing" and query == "q1":
+                    return [{"image": "https://example.com/bing_q1_1.jpg"}]
+                if backend == "bing" and query == "q2":
+                    return [{"image": "https://example.com/bing_q2_1.jpg"}]
+                return []
+
+        with patch("reference_finder.search._import_ddgs", return_value=FakeDDGSMulti):
+            stream = search.iter_search_images(
+                "q1",
+                extra_queries=["q2"],
+                backends=("duckduckgo", "bing"),
+            )
+            first = next(stream)
+            self.assertEqual(first.url, "https://example.com/ddg_q1_1.jpg")
+            # Skip rest of q1 on duckduckgo -> next item should jump straight to q2 on duckduckgo.
+            stream.skip_current_query()
+            second = next(stream)
+            self.assertEqual(second.url, "https://example.com/ddg_q2_1.jpg")
+            # Now skip duckduckgo -> moves to bing q1; skip bing backend -> stream ends cleanly.
+            third = next(stream)
+            self.assertEqual(third.url, "https://example.com/bing_q1_1.jpg")
+            stream.skip_current_backend("bing")
+            self.assertEqual(list(stream), [])
 
     def test_patch_ddgs_duckduckgo_headers_strips_connection_header(self) -> None:
         import sys

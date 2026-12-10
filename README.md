@@ -94,7 +94,7 @@ ReferenceFinder/
 │   ├── describer.py                  # Small-model `SubjectSpec` generator with Ollama VRAM unload (`keep_alive: 0`)
 │   ├── downloader.py                 # HTTP image fetching, Pillow validation, SHA-256 + dHash dedup, preview encoding
 │   ├── llm_utils.py                  # Local model discovery, Ollama `/api/tags` & `/api/pull`, unload, JSON/refusal parsing
-│   ├── search.py                     # Streaming `ddgs` paginator across DuckDuckGo + Bing backends and query variations
+│   ├── search.py                     # Breadth-first multi-source stream (DuckDuckGo, Bing, Openverse, Wikimedia) with adaptive switchover
 │   └── vl_judge.py                   # OpenAI-compatible local VLM judge enforcing strict visual acceptance rules
 └── tests/
     └── test_reference_finder.py      # Offline `unittest` suite using `httpx.MockTransport` and synthetic images
