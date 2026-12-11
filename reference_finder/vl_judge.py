@@ -97,6 +97,7 @@ def build_judge_prompt(
         subject_spec is not None and subject_spec.subject_type == "person_or_scene"
     )
     art_mode = bool(subject_spec and subject_spec.art_mode)
+    allow_grayscale = bool(subject_spec and subject_spec.allow_grayscale)
     default_orient = DEFAULT_SCENE_ORIENTATION_RULE if is_scene else DEFAULT_ORIENTATION_RULE
     orient_text = (
         orientation_rule
@@ -169,7 +170,13 @@ def build_judge_prompt(
         clear_rule = (
             "6. clear: true ONLY if sharp, well-lit, the entire main subject/face is completely inside the frame, "
             "and completely unobstructed (false if the face or subject is cropped/cut off/incomplete, turned away, "
-            "or obstructed by glasses, sunglasses, hands, hair, censor bars, or objects covering features)."
+            "or obstructed by glasses, sunglasses, hands, hair, censor bars, or objects covering features"
+            + (
+                ""
+                if allow_grayscale
+                else "; false if black-and-white, grayscale, or monochrome"
+            )
+            + ")."
         )
     else:
         orient_rule_line = (
@@ -181,7 +188,13 @@ def build_judge_prompt(
         orient_json = '"top_at":"top","orient":"upright","upright":true'
         clear_rule = (
             "6. clear: true ONLY if sharp, well-lit, the entire object is completely inside the frame, "
-            "and unobstructed (false if any part is cropped/cut off, blocked, or obscured)."
+            "and unobstructed (false if any part is cropped/cut off, blocked, or obscured"
+            + (
+                ""
+                if allow_grayscale
+                else "; false if black-and-white, grayscale, or monochrome"
+            )
+            + ")."
         )
     user_desc_header = (
         f"REQUIRED user description (MUST match EVERY word, quantity, and intensity): {user_desc}\n"
@@ -237,8 +250,10 @@ def build_judge_prompt(
     extra = f"\n10. extra: {custom_criteria}" if custom_criteria else ""
 
     text_rule = (
-        "3. text: true ONLY if large/intrusive text, speech bubbles, dialogue, comic captions, UI overlays, or center watermarks "
-        "cover the artwork (IGNORE small artist signatures, handles, dates, or tiny corner watermarks — set text=false for those)."
+        "3. text: set text=false by default in artwork. Set text=true ONLY if huge/obstructive text, "
+        "a wall of comic dialogue, a giant center watermark, or a website UI overlay blocks the main subject "
+        "(ALWAYS set text=false for artist signatures, handles, URLs, dates, logos, corner watermarks, "
+        "sound effects, short speech bubbles, character names, or background/clothing text)."
         if art_mode
         else "3. text: true if ANY text, letters, logos with text, captions, measurements, watermarks, URLs, or UI appear."
     )

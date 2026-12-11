@@ -43,6 +43,7 @@ from .downloader import (
     hamming_distance,
     load_existing_hashes,
     next_image_index,
+    wants_monochrome,
 )
 from .llm_utils import (
     DEFAULT_VL_MODEL,
@@ -709,6 +710,12 @@ def run_pipeline(
             print(f"Subject description from {subject_spec.used_model}{unload_note}:")
         else:
             print("Subject specification:")
+        allow_grayscale = wants_monochrome(
+            args.query,
+            getattr(args, "description", "") or "",
+            getattr(args, "criteria", "") or "",
+        )
+        subject_spec.allow_grayscale = allow_grayscale
         if subject_spec.allow_people:
             gender_note = f", gender={subject_spec.gender or 'any'}"
             mode_label = f"person/scene (people allowed{gender_note})"
@@ -1024,6 +1031,7 @@ def run_pipeline(
                             dl_client,
                             cand.url,
                             min_size=args.min_size,
+                            allow_grayscale=allow_grayscale,
                         )
                         dl_futures[fut] = (pos, cand)
 

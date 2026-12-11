@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import hashlib
 from io import BytesIO
 from pathlib import Path
+import re
 import time
 from typing import Iterable
 import warnings
@@ -124,6 +125,45 @@ def encode_preview(image: Image.Image, max_side: int = 768) -> tuple[str, str]:
     return base64.b64encode(buf.getvalue()).decode("ascii"), mime
 
 
+_MONOCHROME_RE = re.compile(
+    r"\b(?:black\s*(?:and|&|/|-)\s*white|b\s*[&/]\s*w|bw|grayscale|greyscale|"
+    r"monochrome|monochromatic|sepia|line\s*art|lineart|pencil\s+drawing|"
+    r"ink\s+drawing|charcoal|sketch)\b",
+    re.IGNORECASE,
+)
+
+
+def wants_monochrome(query: str, description: str = "", custom_criteria: str = "") -> bool:
+    """Return True when the user's prompt explicitly asks for black-and-white/monochrome images."""
+    combined = f"{query} {description} {custom_criteria}".strip()
+    return bool(combined and _MONOCHROME_RE.search(combined))
+
+
+def is_grayscale_image(image: Image.Image) -> bool:
+    """Return True if ``image`` is grayscale or effectively monochrome."""
+    if image.mode in ("1", "L", "LA"):
+        return True
+    thumb = image.convert("RGB")
+    thumb.thumbnail((128, 128), Image.Resampling.BILINEAR)
+    if hasattr(thumb, "get_flattened_data"):
+        pixels = list(thumb.get_flattened_data())
+    else:
+        pixels = list(thumb.getdata())
+    if not pixels:
+        return False
+    total_chroma = 0
+    colored_count = 0
+    for r, g, b in pixels:
+        chroma = max(r, g, b) - min(r, g, b)
+        total_chroma += chroma
+        if chroma >= 24:
+            colored_count += 1
+    n = len(pixels)
+    mean_chroma = total_chroma / n
+    colored_ratio = colored_count / n
+    return mean_chroma < 8.0 and colored_ratio < 0.015
+
+
 def validate_and_prepare_image(
     url: str,
     raw_bytes: bytes,
@@ -131,6 +171,7 @@ def validate_and_prepare_image(
     min_size: int = 400,
     max_aspect: float = 4.0,
     allow_animated: bool = False,
+    allow_grayscale: bool = False,
     preview_max_side: int = 768,
 ) -> tuple[DownloadedImage | None, str | None]:
     """Validate raw downloaded bytes and construct a ``DownloadedImage``.
@@ -169,6 +210,9 @@ def validate_and_prepare_image(
                 if aspect > max_aspect:
                     return None, f"extreme aspect ratio ({aspect:.1f})"
 
+                if not allow_grayscale and is_grayscale_image(oriented):
+                    return None, "black and white / grayscale"
+
                 sha256 = hashlib.sha256(raw_bytes).hexdigest()
                 dhash = compute_dhash(oriented)
                 preview_b64, preview_mime = encode_preview(oriented, max_side=preview_max_side)
@@ -200,6 +244,7 @@ def download_candidate(
     max_bytes: int = 25 * 1024 * 1024,
     max_seconds: float = 10.0,
     allow_animated: bool = False,
+    allow_grayscale: bool = False,
     seen_sha256: set[str] | None = None,
     seen_dhashes: Iterable[int] = (),
     dhash_threshold: int = 5,
@@ -240,6 +285,7 @@ def download_candidate(
         min_size=min_size,
         max_aspect=max_aspect,
         allow_animated=allow_animated,
+        allow_grayscale=allow_grayscale,
     )
     if prepared is None:
         return None, err

@@ -96,6 +96,7 @@ class SubjectSpec:
     require_single_item: bool = True
     allow_people: bool = False
     art_mode: bool = False
+    allow_grayscale: bool = False
     favorite_hints: str = ""
     search_queries: list[str] = field(default_factory=list)
     used_model: str | None = None

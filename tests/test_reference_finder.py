@@ -275,7 +275,7 @@ class DownloaderTests(unittest.TestCase):
         self.assertIsNone(ok_banner)
         self.assertIn("extreme aspect ratio", reason or "")
 
-        valid_rgba = make_png_bytes(500, 500, color=(255, 255, 255, 0), mode="RGBA")
+        valid_rgba = make_png_bytes(500, 500, color=(200, 80, 40, 128), mode="RGBA")
         prepared, reason = downloader.validate_and_prepare_image("https://x/ok.png", valid_rgba, min_size=400)
         self.assertIsNone(reason)
         assert prepared is not None
@@ -1755,7 +1755,7 @@ class FavoritesTests(unittest.TestCase):
         self.assertTrue(all("photo" not in q and "real" not in q for q in spec.search_queries))
         prompt = build_judge_prompt("furry", subject_spec=spec)
         self.assertIn("Illustrated, drawn, anime, or digital artwork is EXPECTED", prompt)
-        self.assertIn("IGNORE small artist signatures", prompt)
+        self.assertIn("set text=false by default in artwork", prompt)
         self.assertIn("normal illustrated backgrounds", prompt)
         self.assertIn("normal artistic sparkles", prompt)
 
@@ -1885,6 +1885,74 @@ class FavoritesTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+
+
+class MonochromeAndLenientTextTests(unittest.TestCase):
+    def test_wants_monochrome_detection(self) -> None:
+        self.assertFalse(downloader.wants_monochrome("furry"))
+        self.assertFalse(downloader.wants_monochrome("coffee mug"))
+        self.assertTrue(downloader.wants_monochrome("black and white portrait"))
+        self.assertTrue(downloader.wants_monochrome("b&w photo"))
+        self.assertTrue(downloader.wants_monochrome("grayscale sketch"))
+        self.assertTrue(downloader.wants_monochrome("portrait", description="monochrome style"))
+
+    def test_validate_and_prepare_image_rejects_and_allows_grayscale(self) -> None:
+        l_buf = BytesIO()
+        Image.new("L", (450, 450), color=128).save(l_buf, format="PNG")
+        prep_l, reason_l = downloader.validate_and_prepare_image(
+            "https://x/gray_l.png", l_buf.getvalue(), min_size=400
+        )
+        self.assertIsNone(prep_l)
+        self.assertEqual(reason_l, "black and white / grayscale")
+
+        gray_rgb = make_png_bytes(450, 450, color=(128, 128, 128), mode="RGB")
+        prep_rgb, reason_rgb = downloader.validate_and_prepare_image("https://x/gray_rgb.png", gray_rgb, min_size=400)
+        self.assertIsNone(prep_rgb)
+        self.assertEqual(reason_rgb, "black and white / grayscale")
+
+        prep_ok, reason_ok = downloader.validate_and_prepare_image(
+            "https://x/gray_ok.png", gray_rgb, min_size=400, allow_grayscale=True
+        )
+        self.assertIsNone(reason_ok)
+        self.assertIsNotNone(prep_ok)
+
+        # Small colored object (~5% area) on a white background should still pass
+        img = Image.new("RGB", (400, 400), color=(255, 255, 255))
+        for x in range(150, 240):
+            for y in range(150, 240):
+                img.putpixel((x, y), (220, 40, 40))
+        buf = BytesIO()
+        img.save(buf, format="PNG")
+        prep_small_color, reason_small_color = downloader.validate_and_prepare_image(
+            "https://x/small_color.png", buf.getvalue(), min_size=400
+        )
+        self.assertIsNone(reason_small_color)
+        self.assertIsNotNone(prep_small_color)
+
+    def test_build_judge_prompt_monochrome_and_art_text_lenience(self) -> None:
+        spec_color = describer.SubjectSpec(
+            query="furry",
+            visual_description="Furry character",
+            subject_type="person_or_scene",
+            allow_people=True,
+            art_mode=True,
+            allow_grayscale=False,
+        )
+        prompt_color = vl_judge.build_judge_prompt("furry", subject_spec=spec_color)
+        self.assertIn("black-and-white, grayscale, or monochrome", prompt_color)
+        self.assertIn("set text=false by default in artwork", prompt_color)
+        self.assertIn("sound effects, short speech bubbles", prompt_color)
+
+        spec_mono = describer.SubjectSpec(
+            query="black and white sketch",
+            visual_description="Sketch",
+            subject_type="person_or_scene",
+            allow_people=True,
+            art_mode=True,
+            allow_grayscale=True,
+        )
+        prompt_mono = vl_judge.build_judge_prompt("black and white sketch", subject_spec=spec_mono)
+        self.assertNotIn("black-and-white, grayscale, or monochrome", prompt_mono)
 
 
 if __name__ == "__main__":
