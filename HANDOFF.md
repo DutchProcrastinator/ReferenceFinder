@@ -3,18 +3,18 @@
 Updated: 2026-12-11 · Branch: `main`
 
 ## 1. Completed
-- **Starred "Great" References (`_favorites.json`)**: Added `reference_finder/favorites.py` to persist starred images per folder and feed their traits/reasons/queries into `describer.py`, `vl_judge.py`, and `cli.py` so future runs focus on that style.
-- **Web GUI Lightbox Hotkeys & Legend**: Added `F` (favorite/star), `D` (delete without banning), and `B` (ban & remove) hotkeys, card/lightbox star buttons, `POST /api/folders/<folder>/favorite`, and a `.lb-hotkeys` legend bar in `reference_finder/gui.py`.
-- **Files Changed**: `reference_finder/favorites.py`, `reference_finder/describer.py`, `reference_finder/vl_judge.py`, `reference_finder/cli.py`, `reference_finder/gui.py`, `tests/test_reference_finder.py`, `README.md`, `TASKS.md`, `DECISIONS.md`, `HANDOFF.md`.
+- **NSFW Art (`--nsfw-art`) Booru Fixes & New Sources**: Normalized natural-language queries to canonical booru tags (`furry` → `anthro`, `woman` → `female`/`1girl`, filler stripping, progressive tag fallback) in `reference_finder/search.py`, and added **Danbooru** (`_search_danbooru`) and **Yande.re** (`_search_yandere`) alongside **e621**.
+- **Lenient `art_mode` Judging**: Added `art_mode` across `describer.py`, `vl_judge.py`, and `cli.py` so illustrated/furry artwork is expected and small artist signatures/corner text, illustrated backgrounds, and artistic sparkles/shading are not rejected.
+- **Web GUI Rejected Tab & Clear Folder**: Added `<folder>/_rejected/` saving in `cli.py`, **Results** / **Rejected** tabs with **✓ Import** (`I` hotkey) and confirmed **Clear Folder** / **Clear Rejected** buttons in `reference_finder/gui.py`.
 
 ## 2. Current State
-- **Build & Tests**: Passing — `.venv/bin/python -m py_compile` and `.venv/bin/python -m unittest discover -s tests -v` (`31/31` offline tests OK).
+- **Build & Tests**: Passing — `.venv/bin/python -m py_compile` and `.venv/bin/python -m unittest discover -s tests -v` (`35/35` offline tests OK). Working tree is clean.
 - **Open Limitations (non-blocking)**:
   - Local 8B/4B VL models (`qwen3-vl-abliterated`) can still occasionally miss 180° upside-down objects.
 
 ## 3. Next Step
-- **Optional Live Check**: Test starring a few images (`F`) in the Web GUI (`--gui --no-browser`) and running a follow-up Top Up or `--nsfw-art` (`e621`) query to observe the starred focus hints in action.
+- **Live Test**: Run `--nsfw-art` (e.g. `"furry"` with `gender=female` or `any`) in the Web GUI (`--gui --no-browser`), inspect the **Results** and **Rejected** tabs, and test **✓ Import** (`I`) and **Clear Folder**.
 - **Files Needed (if tweaking anything found)**:
-  1. `reference_finder/favorites.py` — `_favorites.json` persistence and `build_favorite_focus_hints`.
-  2. `reference_finder/gui.py` — Lightbox hotkeys (`←`/`→`, `F`, `D`, `B`, `Esc`) and `/favorite` endpoint.
-  3. `reference_finder/describer.py` — `favorite_hints` prompt injection.
+  1. `reference_finder/search.py` — `_normalize_booru_tags`, `_search_e621`, `_search_danbooru`, `_search_yandere`.
+  2. `reference_finder/vl_judge.py` — `art_mode` rules in `build_judge_prompt`.
+  3. `reference_finder/gui.py` — **Rejected** tab, **Import**, and **Clear Folder** endpoints/UI.
