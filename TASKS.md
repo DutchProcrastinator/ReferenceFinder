@@ -13,6 +13,7 @@
 - **NSFW search source availability:** Among public zero-key APIs tested cleanly without CAPTCHAs, DuckDuckGo honors `safesearch="off"`; Bing, Openverse, and Wikimedia contribute strongly on SFW/object queries and are auto-skipped quickly when low-yield on adult queries.
 
 ## Recently Completed
+- `[2026-12-11]` Fixed `cdn.donmai.us` `HTTP 403` downloads via per-host booru `Referer`/`User-Agent` headers in `reference_finder/downloader.py` and grounded `art_mode` short-description specs in `reference_finder/describer.py` without 8B outfit hallucinations (`42/42` offline tests passing).
 - `[2026-12-11]` Stripped booru meta/site filler words (`rule34`, `r34`, `hentai`, `porn`, `fanart`), added `<character>_(<series>)` tag-attempt expansion (`_booru_tag_attempts`), and ordered `NSFW_ILLUSTRATED_BACKENDS` as `("danbooru", "e621", "yandere")` (`reference_finder/search.py`, `41/41` offline tests passing).
 - `[2026-12-11]` Prevented describer/VLM from inventing unrequested outfit colors or requiring franchise creatures in frame for disambiguators like `-d "pokemon"`, and prepended the literal combined user terms to `search_queries` (`reference_finder/describer.py`, `reference_finder/vl_judge.py`, `40/40` offline tests passing).
 - `[2026-12-11]` Excluded comics (`-comic` / `comic` / `4koma` post filtering in `reference_finder/search.py` and `single_rule`/`text_rule` in `reference_finder/vl_judge.py`) unless `"comic"`/`"manga"` is requested (`39/39` offline tests passing).

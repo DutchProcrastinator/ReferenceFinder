@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import time
 from typing import Iterable
+from urllib.parse import urlparse
 import warnings
 
 import httpx
@@ -25,6 +26,21 @@ DEFAULT_HEADERS = {
 }
 
 DEFAULT_DOWNLOAD_TIMEOUT = httpx.Timeout(connect=5.0, read=6.0, write=5.0, pool=5.0)
+
+
+def _download_headers_for_url(url: str) -> dict[str, str]:
+    """Return request headers tailored for booru CDNs that block generic browser referers."""
+    headers = dict(DEFAULT_HEADERS)
+    host = urlparse(url).netloc.lower()
+    if "donmai.us" in host:
+        headers["Referer"] = "https://danbooru.donmai.us/"
+        headers["User-Agent"] = "ReferenceFinder/0.1 (local-reference-curator)"
+    elif "e621.net" in host:
+        headers["Referer"] = "https://e621.net/"
+        headers["User-Agent"] = "ReferenceFinder/0.1 (local-reference-curator)"
+    elif "yande.re" in host:
+        headers["Referer"] = "https://yande.re/"
+    return headers
 
 FORMAT_TO_EXT = {
     "JPEG": ".jpg",
@@ -252,7 +268,7 @@ def download_candidate(
     """Download an image URL, validate dimensions/format, and check duplicates."""
     deadline = time.monotonic() + max_seconds
     try:
-        with client.stream("GET", url, headers=DEFAULT_HEADERS, follow_redirects=True) as resp:
+        with client.stream("GET", url, headers=_download_headers_for_url(url), follow_redirects=True) as resp:
             if resp.status_code >= 400:
                 return None, f"HTTP {resp.status_code}"
 

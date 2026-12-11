@@ -2029,6 +2029,17 @@ class MonochromeAndLenientTextTests(unittest.TestCase):
             [["anthro", "female"], ["anthro"]],
         )
 
+    def test_download_headers_for_booru_cdns(self) -> None:
+        danbooru_hdrs = downloader._download_headers_for_url("https://cdn.donmai.us/original/aa/bb/test.jpg")
+        self.assertEqual(danbooru_hdrs["Referer"], "https://danbooru.donmai.us/")
+        self.assertTrue(danbooru_hdrs["User-Agent"].startswith("ReferenceFinder/"))
+
+        e621_hdrs = downloader._download_headers_for_url("https://static1.e621.net/data/aa/bb/test.png")
+        self.assertEqual(e621_hdrs["Referer"], "https://e621.net/")
+
+        generic_hdrs = downloader._download_headers_for_url("https://example.com/test.jpg")
+        self.assertEqual(generic_hdrs, downloader.DEFAULT_HEADERS)
+
 
 if __name__ == "__main__":
     unittest.main()

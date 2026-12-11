@@ -274,6 +274,30 @@ def generate_subject_spec(
     authoritative meaning/clarification so subject_type, exclusions, and search queries
     all reflect the user's intent (use ``--no-describe`` to bypass the describer call).
     """
+    user_desc_clean = (description_override or "").strip()
+    if art_mode and user_desc_clean and 1 <= len(user_desc_clean.split()) <= 2:
+        spec = fallback_subject_spec(
+            query,
+            orientation_override=orientation_override,
+            description_override=user_desc_clean,
+            exclude_override=exclude_override,
+            subject_type="person_or_scene",
+            gender=gender,
+            require_single_item=True if require_single_override is None else require_single_override,
+            allow_people=True if allow_people_override is None else allow_people_override,
+            art_mode=True,
+        )
+        spec.visual_description = (
+            f"A clear, unobstructed illustration or digital artwork depicting {query!r} ({user_desc_clean})."
+        )
+        literal_seed = f"{query} {user_desc_clean}".strip()
+        spec.search_queries = [
+            literal_seed,
+            *[q for q in spec.search_queries if q.lower() != literal_seed.lower()],
+        ]
+        spec.favorite_hints = (favorite_hints or "").strip()
+        return spec
+
     norm_gender = normalize_gender(gender)
     owns_client = client is None
     http = client or httpx.Client(timeout=timeout)
