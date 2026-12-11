@@ -108,7 +108,7 @@ def build_judge_prompt(
         f"4. single: true ONLY if ONE single {subject!r} is shown (false for 2+ items, lineups, or collages)."
         if single_mode
         else (
-            "4. single: true ONLY if single unified artwork (false for multi-panel comic grids/collages)."
+            "4. single: true ONLY if single unified artwork (false for comics, comic strips, comic pages, or multi-panel grids/collages)."
             if art_mode
             else "4. single: true ONLY if single unified photo (false for multi-panel collages/grids)."
         )
@@ -250,10 +250,10 @@ def build_judge_prompt(
     extra = f"\n10. extra: {custom_criteria}" if custom_criteria else ""
 
     text_rule = (
-        "3. text: set text=false by default in artwork. Set text=true ONLY if huge/obstructive text, "
-        "a wall of comic dialogue, a giant center watermark, or a website UI overlay blocks the main subject "
-        "(ALWAYS set text=false for artist signatures, handles, URLs, dates, logos, corner watermarks, "
-        "sound effects, short speech bubbles, character names, or background/clothing text)."
+        "3. text: set text=false by default in artwork. Set text=true ONLY if it is a comic/comic strip, "
+        "has speech bubbles or comic dialogue, huge/obstructive text, a giant center watermark, or a website UI overlay "
+        "blocking the main subject (ALWAYS set text=false for artist signatures, handles, URLs, dates, logos, "
+        "corner watermarks, sound effects, character names, or background/clothing text)."
         if art_mode
         else "3. text: true if ANY text, letters, logos with text, captions, measurements, watermarks, URLs, or UI appear."
     )

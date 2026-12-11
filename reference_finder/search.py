@@ -579,6 +579,28 @@ def _fetch_e621_posts(
     return posts if isinstance(posts, list) else []
 
 
+def _wants_comic(query: str) -> bool:
+    q = query.lower()
+    return "comic" in q or "manga" in q
+
+
+def _is_comic_post(post: dict[str, Any]) -> bool:
+    tags = post.get("tags")
+    if isinstance(tags, dict):
+        # e621 v2: {"general": [...], "meta": [...], ...}
+        for group in tags.values():
+            if isinstance(group, list) and any(t in {"comic", "4koma"} for t in group):
+                return True
+    elif isinstance(tags, str):
+        # yande.re: space-separated string
+        if any(t in {"comic", "4koma"} for t in tags.split()):
+            return True
+    tag_string = post.get("tag_string")
+    if isinstance(tag_string, str) and any(t in {"comic", "4koma"} for t in tag_string.split()):
+        return True
+    return False
+
+
 def _search_e621(
     http: httpx.Client,
     query: str,
@@ -599,8 +621,10 @@ def _search_e621(
         attempts.append(tag_list[:1])
 
     posts: list[Any] = []
+    exclude_comic = not _wants_comic(query)
     for attempt_tags in attempts:
-        posts = _fetch_e621_posts(http, " ".join(attempt_tags), limit=limit, page=page)
+        query_tags = [*attempt_tags, "-comic"] if exclude_comic else attempt_tags
+        posts = _fetch_e621_posts(http, " ".join(query_tags), limit=limit, page=page)
         if posts:
             break
     if not posts:
@@ -610,6 +634,8 @@ def _search_e621(
     skip_exts = {"webm", "mp4", "gif", "swf"}
     for post in posts:
         if not isinstance(post, dict):
+            continue
+        if exclude_comic and _is_comic_post(post):
             continue
         post_id = post.get("id")
         image_url = ""
@@ -714,9 +740,12 @@ def _search_danbooru(
         return []
 
     out: list[dict[str, Any]] = []
+    exclude_comic = not _wants_comic(query)
     skip_exts = {"webm", "mp4", "gif", "swf", "zip"}
     for post in posts:
         if not isinstance(post, dict):
+            continue
+        if exclude_comic and _is_comic_post(post):
             continue
         ext = str(post.get("file_ext") or "").lower()
         if ext in skip_exts:
@@ -762,10 +791,12 @@ def _search_yandere(
         attempts.append(tag_list[:1])
 
     posts: list[Any] = []
+    exclude_comic = not _wants_comic(query)
     for attempt_tags in attempts:
+        query_tags = [*attempt_tags, "-comic"] if exclude_comic else attempt_tags
         resp = http.get(
             "https://yande.re/post.json",
-            params={"tags": " ".join(attempt_tags), "limit": str(limit), "page": str(page)},
+            params={"tags": " ".join(query_tags), "limit": str(limit), "page": str(page)},
             headers={"User-Agent": API_USER_AGENT},
             timeout=8.0,
         )
@@ -781,6 +812,8 @@ def _search_yandere(
     skip_exts = {"webm", "mp4", "gif", "swf"}
     for post in posts:
         if not isinstance(post, dict):
+            continue
+        if exclude_comic and _is_comic_post(post):
             continue
         ext = str(post.get("file_ext") or "").lower()
         if ext in skip_exts:

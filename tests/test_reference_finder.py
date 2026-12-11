@@ -1714,7 +1714,7 @@ class FavoritesTests(unittest.TestCase):
             seen_tags.append(tags)
             if tags == "anthro female":
                 return httpx.Response(200, json={"posts": []})
-            if tags == "anthro":
+            if tags == "anthro -comic":
                 return httpx.Response(
                     200,
                     json={
@@ -1737,7 +1737,7 @@ class FavoritesTests(unittest.TestCase):
 
         client = httpx.Client(transport=httpx.MockTransport(handler))
         results = _search_e621(client, "furry female photo", page=1)
-        self.assertEqual(seen_tags, ["anthro female", "anthro"])
+        self.assertEqual(seen_tags, ["anthro female -comic", "anthro -comic"])
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["image"], "https://static1.e621.net/data/11/22/99.png")
 
@@ -1941,7 +1941,8 @@ class MonochromeAndLenientTextTests(unittest.TestCase):
         prompt_color = vl_judge.build_judge_prompt("furry", subject_spec=spec_color)
         self.assertIn("black-and-white, grayscale, or monochrome", prompt_color)
         self.assertIn("set text=false by default in artwork", prompt_color)
-        self.assertIn("sound effects, short speech bubbles", prompt_color)
+        self.assertIn("comic/comic strip", prompt_color)
+        self.assertIn("speech bubbles or comic dialogue", prompt_color)
 
         spec_mono = describer.SubjectSpec(
             query="black and white sketch",
@@ -1953,6 +1954,14 @@ class MonochromeAndLenientTextTests(unittest.TestCase):
         )
         prompt_mono = vl_judge.build_judge_prompt("black and white sketch", subject_spec=spec_mono)
         self.assertNotIn("black-and-white, grayscale, or monochrome", prompt_mono)
+
+    def test_comic_filtering_helpers(self) -> None:
+        self.assertFalse(search._wants_comic("furry"))
+        self.assertTrue(search._wants_comic("furry comic"))
+        self.assertTrue(search._is_comic_post({"tags": {"meta": ["comic"]}}))
+        self.assertTrue(search._is_comic_post({"tag_string": "1girl comic"}))
+        self.assertTrue(search._is_comic_post({"tags": "anthro 4koma"}))
+        self.assertFalse(search._is_comic_post({"tag_string": "1girl solo"}))
 
 
 if __name__ == "__main__":
