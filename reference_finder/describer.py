@@ -119,7 +119,9 @@ def build_describer_prompt(
         hints.append(
             f"USER DESCRIPTION / CLARIFICATION: {user_description.strip()!r}.\n"
             f"You MUST interpret {query!r} strictly according to this user description (NOT other meanings "
-            "of the word), preserve EVERY intensity/quantity qualifier verbatim (e.g. if the user asked for "
+            "of the word). Note that a short user description may be a franchise, series, or context disambiguator "
+            "(e.g. 'pokemon' for 'misty' means the human character Misty from Pokémon, NOT requiring a Pokémon creature "
+            "in frame). Preserve EVERY intensity/quantity qualifier verbatim (e.g. if the user asked for "
             "'lots of X' or 'heavy X', require abundant/prominent X in visual_description and explicitly "
             "reject minimal, sparse, small, or faint amounts of X in exclude_lookalikes), exclude unrelated "
             "meanings in exclude_lookalikes, and make EVERY query in search_queries explicitly reflect this "
@@ -164,7 +166,7 @@ def build_describer_prompt(
             if art_mode
             else "a clear real photograph"
         )
-        + '",\n'
+        + '. Do NOT guess or invent specific outfit colors, clothing, props, or companion creatures that the user did not ask for; if unsure of exact details, keep it concise and faithful to the user\'s literal terms.",\n'
         '  "exclude_lookalikes": "1 concise sentence listing closely related or commonly confused items/scenes and their telltale visual clues to REJECT ('
         + (
             "e.g., rough unfinished sketches, off-topic scenes, or unrelated characters/items — do NOT reject illustrated/drawn/cartoon styles"
@@ -405,6 +407,16 @@ def generate_subject_spec(
                 if isinstance(raw_queries, list)
                 else []
             )
+            user_desc_clean = (description_override or "").strip()
+            literal_seed = f"{query} {user_desc_clean}".strip() if user_desc_clean else query.strip()
+            if literal_seed:
+                seen_q: set[str] = {literal_seed.lower()}
+                merged_queries = [literal_seed]
+                for q in extra_queries:
+                    if q.lower() not in seen_q:
+                        seen_q.add(q.lower())
+                        merged_queries.append(q)
+                extra_queries = merged_queries
             single_flag = (
                 require_single_override
                 if require_single_override is not None

@@ -1963,6 +1963,60 @@ class MonochromeAndLenientTextTests(unittest.TestCase):
         self.assertTrue(search._is_comic_post({"tags": "anthro 4koma"}))
         self.assertFalse(search._is_comic_post({"tag_string": "1girl solo"}))
 
+    def test_franchise_disambiguation_and_literal_query_prepend(self) -> None:
+        desc_prompt = describer.build_describer_prompt(
+            "rule34 misty",
+            user_description="pokemon",
+            art_mode=True,
+        )
+        self.assertIn("franchise, series, or context disambiguator", desc_prompt)
+        self.assertIn("Do NOT guess or invent specific outfit colors", desc_prompt)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/tags":
+                return httpx.Response(200, json={"models": [{"name": "huihui_ai/qwen3-vl-abliterated:8b-instruct"}]})
+            if request.url.path == "/v1/chat/completions":
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {
+                                            "subject_type": "person_or_scene",
+                                            "visual_description": "Misty from Pokemon.",
+                                            "exclude_lookalikes": "",
+                                            "require_single_item": True,
+                                            "allow_people": True,
+                                            "orientation_rule": "Upright",
+                                            "search_queries": ["misty pokemon art", "rule34 misty pokemon"],
+                                        }
+                                    )
+                                }
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(404)
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        spec = describer.generate_subject_spec(
+            "rule34 misty",
+            vl_model="huihui_ai/qwen3-vl-abliterated:8b-instruct",
+            description_override="pokemon",
+            art_mode=True,
+            auto_pull=False,
+            auto_start=False,
+            client=client,
+        )
+        self.assertEqual(spec.search_queries[0], "rule34 misty pokemon")
+        self.assertEqual(spec.search_queries.count("rule34 misty pokemon"), 1)
+
+        judge_prompt = vl_judge.build_judge_prompt("rule34 misty", subject_spec=spec)
+        self.assertIn("franchise/series/context disambiguator", judge_prompt)
+        self.assertIn("do NOT require franchise creatures", judge_prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

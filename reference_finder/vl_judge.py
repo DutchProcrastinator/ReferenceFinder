@@ -197,7 +197,9 @@ def build_judge_prompt(
             + ")."
         )
     user_desc_header = (
-        f"REQUIRED user description (MUST match EVERY word, quantity, and intensity): {user_desc}\n"
+        f"REQUIRED user description (MUST match EVERY word, quantity, and intensity; if it is a franchise/series/context "
+        f"disambiguator like 'pokemon', it identifies which character/subject is meant — do NOT require franchise creatures, "
+        f"logos, or specific canonical outfits to appear in frame, and do NOT reject for wearing a different outfit or being nude): {user_desc}\n"
         if user_desc
         else ""
     )
