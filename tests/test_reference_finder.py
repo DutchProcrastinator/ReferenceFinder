@@ -1465,11 +1465,11 @@ class NSFWSearchBackendTests(unittest.TestCase):
         )
         self.assertEqual(
             search.resolve_backends(nsfw_real=False, nsfw_illustrated=True),
-            ("e621", "danbooru", "yandere", "duckduckgo"),
+            ("danbooru", "e621", "yandere", "duckduckgo"),
         )
         self.assertEqual(
             search.resolve_backends(nsfw_real=True, nsfw_illustrated=True),
-            ("pornpics", "redgifs", "erome", "xhamster", "e621", "danbooru", "yandere", "duckduckgo"),
+            ("pornpics", "redgifs", "erome", "xhamster", "danbooru", "e621", "yandere", "duckduckgo"),
         )
 
     def test_cli_nsfw_flags(self) -> None:
@@ -2016,6 +2016,18 @@ class MonochromeAndLenientTextTests(unittest.TestCase):
         judge_prompt = vl_judge.build_judge_prompt("rule34 misty", subject_spec=spec)
         self.assertIn("franchise/series/context disambiguator", judge_prompt)
         self.assertIn("do NOT require franchise creatures", judge_prompt)
+
+    def test_booru_filler_stripping_and_character_series_attempts(self) -> None:
+        tags = search._normalize_booru_tags("rule34 misty pokemon", synonyms={}, max_tags=4)
+        self.assertEqual(tags, ["misty", "pokemon"])
+        self.assertEqual(
+            search._booru_tag_attempts(["misty", "pokemon"], max_tags=2),
+            [["misty_(pokemon)"], ["misty", "pokemon"], ["misty"]],
+        )
+        self.assertEqual(
+            search._booru_tag_attempts(["anthro", "female"], max_tags=4),
+            [["anthro", "female"], ["anthro"]],
+        )
 
 
 if __name__ == "__main__":

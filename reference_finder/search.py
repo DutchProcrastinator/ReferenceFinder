@@ -16,7 +16,7 @@ import httpx
 
 DEFAULT_BACKENDS: tuple[str, ...] = ("duckduckgo", "bing", "openverse", "wikimedia")
 NSFW_REAL_BACKENDS: tuple[str, ...] = ("pornpics", "redgifs", "erome", "xhamster")
-NSFW_ILLUSTRATED_BACKENDS: tuple[str, ...] = ("e621", "danbooru", "yandere")
+NSFW_ILLUSTRATED_BACKENDS: tuple[str, ...] = ("danbooru", "e621", "yandere")
 DDGS_BACKENDS: frozenset[str] = frozenset({"duckduckgo", "bing"})
 API_USER_AGENT = "ReferenceFinder/0.1 (local visual reference CLI)"
 BROWSER_USER_AGENT = (
@@ -492,6 +492,11 @@ _E621_FILLER_WORDS: frozenset[str] = frozenset(
     {
         "photo",
         "photograph",
+        "rule34",
+        "r34",
+        "hentai",
+        "porn",
+        "fanart",
         "real",
         "realistic",
         "hd",
@@ -579,6 +584,47 @@ def _fetch_e621_posts(
     return posts if isinstance(posts, list) else []
 
 
+_GENERIC_BOORU_MODIFIERS: frozenset[str] = frozenset(
+    {
+        "female",
+        "male",
+        "1girl",
+        "1boy",
+        "solo",
+        "anthro",
+        "furry",
+        "intersex",
+        "ambiguous_gender",
+    }
+)
+
+
+def _booru_tag_attempts(tag_list: list[str], *, max_tags: int) -> list[list[str]]:
+    """Build ordered booru tag fallback attempts, trying `<name>_(<series>)` first when applicable."""
+    attempts: list[list[str]] = []
+
+    def _add(tags: list[str]) -> None:
+        if tags and tags not in attempts:
+            attempts.append(tags)
+
+    if (
+        len(tag_list) >= 2
+        and tag_list[0] not in _GENERIC_BOORU_MODIFIERS
+        and tag_list[1] not in _GENERIC_BOORU_MODIFIERS
+    ):
+        qualified = f"{tag_list[0]}_({tag_list[1]})"
+        if len(tag_list) >= 3 and max_tags >= 2:
+            _add([qualified, tag_list[2]])
+        _add([qualified])
+
+    _add(tag_list[:max_tags])
+    if len(tag_list) > 2 and max_tags >= 2:
+        _add(tag_list[:2])
+    if len(tag_list) > 1:
+        _add(tag_list[:1])
+    return attempts
+
+
 def _wants_comic(query: str) -> bool:
     q = query.lower()
     return "comic" in q or "manga" in q
@@ -614,11 +660,7 @@ def _search_e621(
         return []
     limit = min(75, max(1, page_size))
 
-    attempts: list[list[str]] = [tag_list]
-    if len(tag_list) > 2:
-        attempts.append(tag_list[:2])
-    if len(tag_list) > 1:
-        attempts.append(tag_list[:1])
+    attempts = _booru_tag_attempts(tag_list, max_tags=4)
 
     posts: list[Any] = []
     exclude_comic = not _wants_comic(query)
@@ -719,9 +761,7 @@ def _search_danbooru(
         return []
     limit = min(100, max(1, page_size))
 
-    attempts: list[list[str]] = [tag_list]
-    if len(tag_list) > 1:
-        attempts.append(tag_list[:1])
+    attempts = _booru_tag_attempts(tag_list, max_tags=2)
 
     posts: list[Any] = []
     for attempt_tags in attempts:
@@ -784,11 +824,7 @@ def _search_yandere(
         return []
     limit = min(100, max(1, page_size))
 
-    attempts: list[list[str]] = [tag_list]
-    if len(tag_list) > 2:
-        attempts.append(tag_list[:2])
-    if len(tag_list) > 1:
-        attempts.append(tag_list[:1])
+    attempts = _booru_tag_attempts(tag_list, max_tags=4)
 
     posts: list[Any] = []
     exclude_comic = not _wants_comic(query)
