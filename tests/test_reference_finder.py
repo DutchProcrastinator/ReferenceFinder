@@ -1465,11 +1465,11 @@ class NSFWSearchBackendTests(unittest.TestCase):
         )
         self.assertEqual(
             search.resolve_backends(nsfw_real=False, nsfw_illustrated=True),
-            ("e621", "duckduckgo"),
+            ("e621", "danbooru", "yandere", "duckduckgo"),
         )
         self.assertEqual(
             search.resolve_backends(nsfw_real=True, nsfw_illustrated=True),
-            ("pornpics", "redgifs", "erome", "xhamster", "e621", "duckduckgo"),
+            ("pornpics", "redgifs", "erome", "xhamster", "e621", "danbooru", "yandere", "duckduckgo"),
         )
 
     def test_cli_nsfw_flags(self) -> None:
@@ -1755,6 +1755,63 @@ class FavoritesTests(unittest.TestCase):
         self.assertTrue(all("photo" not in q and "real" not in q for q in spec.search_queries))
         prompt = build_judge_prompt("furry", subject_spec=spec)
         self.assertIn("Illustrated, drawn, anime, or digital artwork is EXPECTED", prompt)
+        self.assertIn("IGNORE small artist signatures", prompt)
+        self.assertIn("normal illustrated backgrounds", prompt)
+        self.assertIn("normal artistic sparkles", prompt)
+
+    def test_danbooru_and_yandere_backends_offline(self) -> None:
+        from reference_finder.search import _search_danbooru, _search_yandere
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            host = request.url.host
+            tags = request.url.params.get("tags", "")
+            if host == "danbooru.donmai.us":
+                if tags == "furry 1girl":
+                    return httpx.Response(
+                        200,
+                        json=[
+                            {
+                                "id": 101,
+                                "file_ext": "jpg",
+                                "file_size": 100000,
+                                "file_url": "https://cdn.donmai.us/original/101.jpg",
+                                "preview_file_url": "https://cdn.donmai.us/preview/101.jpg",
+                                "image_width": 800,
+                                "image_height": 1000,
+                            },
+                            {
+                                "id": 102,
+                                "file_ext": "webm",
+                                "file_url": "https://cdn.donmai.us/original/102.webm",
+                            },
+                        ],
+                    )
+                return httpx.Response(200, json=[])
+            if host == "yande.re":
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "id": 201,
+                            "file_ext": "png",
+                            "file_size": 200000,
+                            "file_url": "https://files.yande.re/image/201.png",
+                            "preview_url": "https://assets.yande.re/preview/201.jpg",
+                            "width": 1200,
+                            "height": 900,
+                        }
+                    ],
+                )
+            return httpx.Response(404)
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        dan = _search_danbooru(client, "furry female photo", page=1)
+        self.assertEqual(len(dan), 1)
+        self.assertEqual(dan[0]["image"], "https://cdn.donmai.us/original/101.jpg")
+
+        yan = _search_yandere(client, "furry female", page=1)
+        self.assertEqual(len(yan), 1)
+        self.assertEqual(yan[0]["image"], "https://files.yande.re/image/201.png")
 
     def test_gui_rejected_import_and_clear_folder(self) -> None:
         from reference_finder.gui import GUIState, _make_handler

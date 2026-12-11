@@ -117,6 +117,11 @@ def build_judge_prompt(
             "7. clean_bg: true ONLY if isolated on a plain, solid, white, transparent, or uniform studio "
             "backdrop with zero props or shadows."
         )
+    elif art_mode:
+        bg_rule = (
+            "7. clean_bg: true for normal illustrated backgrounds, scenery, or plain/gradient backdrops "
+            "(false ONLY for messy UI screenshots, website frames, or chaotic collage clutter)."
+        )
     elif is_scene:
         bg_rule = (
             "7. clean_bg: true if framing is clean with no distracting overlays, messy borders, or chaotic clutter."
@@ -126,7 +131,12 @@ def build_judge_prompt(
             "7. clean_bg: true ONLY if background is plain, neutral, or a clean minimal studio surface "
             "(false for cluttered rooms, messy bedding/sheets, busy patterns, extra props, or distracting lifestyle scenery)."
         )
-    if is_scene:
+    if art_mode:
+        effects_rule = (
+            "\n8. effects: true ONLY if edited-in UI icons, red arrows, censor bars, or meme stickers are "
+            "pasted over the artwork (set effects=false for normal artistic sparkles, glows, shading, or stylized linework)."
+        )
+    elif is_scene:
         effects_rule = (
             "\n8. effects: true if ANY edited-in graphics, arrows, icons, stickers, sparkles, motion lines, "
             "decorative borders, or heavy motion blur appear (must be false"
@@ -226,6 +236,13 @@ def build_judge_prompt(
     )
     extra = f"\n10. extra: {custom_criteria}" if custom_criteria else ""
 
+    text_rule = (
+        "3. text: true ONLY if large/intrusive text, speech bubbles, dialogue, comic captions, UI overlays, or center watermarks "
+        "cover the artwork (IGNORE small artist signatures, handles, dates, or tiny corner watermarks — set text=false for those)."
+        if art_mode
+        else "3. text: true if ANY text, letters, logos with text, captions, measurements, watermarks, URLs, or UI appear."
+    )
+
     return (
         f"Strict reference curator for EXACT subject: {subject!r}.\n"
         f"{user_desc_header}"
@@ -237,7 +254,7 @@ def build_judge_prompt(
         "Inspect the image carefully. Identify what is actually visible and its orientation first, then judge:\n"
         f"{match_rule}\n"
         f"{excl_rule}\n"
-        "3. text: true if ANY text, letters, logos with text, captions, measurements, watermarks, URLs, or UI appear.\n"
+        f"{text_rule}\n"
         f"{single_rule}\n"
         f"{orient_rule_line}\n"
         f"{clear_rule}\n"

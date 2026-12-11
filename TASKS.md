@@ -13,8 +13,8 @@
 - **NSFW search source availability:** Among public zero-key APIs tested cleanly without CAPTCHAs, DuckDuckGo honors `safesearch="off"`; Bing, Openverse, and Wikimedia contribute strongly on SFW/object queries and are auto-skipped quickly when low-yield on adult queries.
 
 ## Recently Completed
+- `[2026-12-11]` Relaxed `art_mode` VLM rules (allowing artist signatures/corner text, illustrated backgrounds, and artistic sparkles/shading) and added **Danbooru** and **Yande.re** as zero-key NSFW Art sources alongside **e621** (`reference_finder/vl_judge.py`, `reference_finder/search.py`, `35/35` offline tests passing).
 - `[2026-12-11]` Added **Rejected** images tab + **Import** (`I` hotkey) and **Clear Folder** / **Clear Rejected** buttons (with confirmation) to the Web GUI (`reference_finder/cli.py`, `reference_finder/gui.py`, `34/34` offline tests passing).
 - `[2026-12-11]` Fixed `--nsfw-art` (`e621`) returning 0 results for `"furry"` by normalizing natural-language terms (`furry` -> `anthro`, `woman` -> `female`, etc.) with progressive tag fallback in `reference_finder/search.py`, and adding `art_mode` support across `describer.py`, `vl_judge.py`, and `cli.py` (`33/33` offline tests passing).
 - `[2026-12-11]` Added `B` keyboard shortcut in the Web GUI lightbox to ban & remove the currently viewed image (`reference_finder/gui.py`, `31/31` offline tests passing).
 - `[2026-12-11]` Added starred "great" reference support (`reference_finder/favorites.py`, `_favorites.json`, GUI star button + `F` hotkey, lightbox hotkey legend, and focus hints in `describer.py`/`vl_judge.py`/`cli.py`, `31/31` offline tests passing).
-- `[2026-12-11]` Added `D` keyboard shortcut in the Web GUI lightbox to delete the currently viewed image without banning (`reference_finder/gui.py`, `29/29` offline tests passing).

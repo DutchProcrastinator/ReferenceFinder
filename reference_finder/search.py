@@ -16,7 +16,7 @@ import httpx
 
 DEFAULT_BACKENDS: tuple[str, ...] = ("duckduckgo", "bing", "openverse", "wikimedia")
 NSFW_REAL_BACKENDS: tuple[str, ...] = ("pornpics", "redgifs", "erome", "xhamster")
-NSFW_ILLUSTRATED_BACKENDS: tuple[str, ...] = ("e621",)
+NSFW_ILLUSTRATED_BACKENDS: tuple[str, ...] = ("e621", "danbooru", "yandere")
 DDGS_BACKENDS: frozenset[str] = frozenset({"duckduckgo", "bing"})
 API_USER_AGENT = "ReferenceFinder/0.1 (local visual reference CLI)"
 BROWSER_USER_AGENT = (
@@ -525,24 +525,34 @@ _E621_FILLER_WORDS: frozenset[str] = frozenset(
 )
 
 
-def _normalize_e621_tags(query: str) -> list[str]:
-    """Map natural-language query terms to canonical e621 booru tags (max 4)."""
+def _normalize_booru_tags(
+    query: str,
+    *,
+    synonyms: Mapping[str, str],
+    max_tags: int,
+) -> list[str]:
+    """Map natural-language query terms to canonical booru tags."""
     raw_tokens = [w for w in re.sub(r"[^\w\s-]", " ", query.lower()).split() if w]
     tags: list[str] = []
     seen: set[str] = set()
     for token in raw_tokens:
         if token in _E621_FILLER_WORDS:
             continue
-        mapped = _E621_TAG_SYNONYMS.get(token)
+        mapped = synonyms.get(token)
         if mapped is None:
             mapped = token.replace("-", "_") if "-" in token else token
         if mapped in _E621_FILLER_WORDS or mapped in seen:
             continue
         seen.add(mapped)
         tags.append(mapped)
-        if len(tags) >= 4:
+        if len(tags) >= max_tags:
             break
     return tags
+
+
+def _normalize_e621_tags(query: str) -> list[str]:
+    """Map natural-language query terms to canonical e621 booru tags (max 4)."""
+    return _normalize_booru_tags(query, synonyms=_E621_TAG_SYNONYMS, max_tags=4)
 
 
 def _fetch_e621_posts(
@@ -651,6 +661,146 @@ def _search_e621(
                 "width": width,
                 "height": height,
                 "thumbnail": thumb_url,
+            }
+        )
+    return out
+
+
+_DANBOORU_TAG_SYNONYMS: dict[str, str] = {
+    "woman": "1girl",
+    "women": "1girl",
+    "girl": "1girl",
+    "girls": "1girl",
+    "female": "1girl",
+    "man": "1boy",
+    "men": "1boy",
+    "boy": "1boy",
+    "boys": "1boy",
+    "male": "1boy",
+}
+
+
+def _search_danbooru(
+    http: httpx.Client,
+    query: str,
+    *,
+    page: int,
+    page_size: int = 40,
+) -> list[dict[str, Any]]:
+    """Query Danbooru public JSON posts API (max 2 tags for anonymous requests)."""
+    tag_list = _normalize_booru_tags(query, synonyms=_DANBOORU_TAG_SYNONYMS, max_tags=2)
+    if not tag_list:
+        return []
+    limit = min(100, max(1, page_size))
+
+    attempts: list[list[str]] = [tag_list]
+    if len(tag_list) > 1:
+        attempts.append(tag_list[:1])
+
+    posts: list[Any] = []
+    for attempt_tags in attempts:
+        resp = http.get(
+            "https://danbooru.donmai.us/posts.json",
+            params={"tags": " ".join(attempt_tags), "limit": str(limit), "page": str(page)},
+            headers={"User-Agent": API_USER_AGENT},
+            timeout=8.0,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        if isinstance(payload, list) and payload:
+            posts = payload
+            break
+    if not posts:
+        return []
+
+    out: list[dict[str, Any]] = []
+    skip_exts = {"webm", "mp4", "gif", "swf", "zip"}
+    for post in posts:
+        if not isinstance(post, dict):
+            continue
+        ext = str(post.get("file_ext") or "").lower()
+        if ext in skip_exts:
+            continue
+        size_bytes = _safe_int(post.get("file_size")) or 0
+        if size_bytes > 15_000_000 and post.get("large_file_url"):
+            image_url = str(post.get("large_file_url") or "").strip()
+        else:
+            image_url = str(post.get("file_url") or post.get("large_file_url") or "").strip()
+        if not image_url:
+            continue
+        post_id = post.get("id")
+        out.append(
+            {
+                "image": image_url,
+                "title": f"danbooru #{post_id}" if post_id is not None else "danbooru",
+                "url": f"https://danbooru.donmai.us/posts/{post_id}" if post_id is not None else "",
+                "width": post.get("image_width"),
+                "height": post.get("image_height"),
+                "thumbnail": str(post.get("preview_file_url") or "").strip(),
+            }
+        )
+    return out
+
+
+def _search_yandere(
+    http: httpx.Client,
+    query: str,
+    *,
+    page: int,
+    page_size: int = 40,
+) -> list[dict[str, Any]]:
+    """Query Yande.re public JSON posts API for illustrated/anime references."""
+    tag_list = _normalize_booru_tags(query, synonyms={}, max_tags=4)
+    if not tag_list:
+        return []
+    limit = min(100, max(1, page_size))
+
+    attempts: list[list[str]] = [tag_list]
+    if len(tag_list) > 2:
+        attempts.append(tag_list[:2])
+    if len(tag_list) > 1:
+        attempts.append(tag_list[:1])
+
+    posts: list[Any] = []
+    for attempt_tags in attempts:
+        resp = http.get(
+            "https://yande.re/post.json",
+            params={"tags": " ".join(attempt_tags), "limit": str(limit), "page": str(page)},
+            headers={"User-Agent": API_USER_AGENT},
+            timeout=8.0,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        if isinstance(payload, list) and payload:
+            posts = payload
+            break
+    if not posts:
+        return []
+
+    out: list[dict[str, Any]] = []
+    skip_exts = {"webm", "mp4", "gif", "swf"}
+    for post in posts:
+        if not isinstance(post, dict):
+            continue
+        ext = str(post.get("file_ext") or "").lower()
+        if ext in skip_exts:
+            continue
+        size_bytes = _safe_int(post.get("file_size")) or 0
+        if size_bytes > 15_000_000 and post.get("sample_url"):
+            image_url = str(post.get("sample_url") or "").strip()
+        else:
+            image_url = str(post.get("file_url") or post.get("sample_url") or "").strip()
+        if not image_url:
+            continue
+        post_id = post.get("id")
+        out.append(
+            {
+                "image": image_url,
+                "title": f"yandere #{post_id}" if post_id is not None else "yandere",
+                "url": f"https://yande.re/post/show/{post_id}" if post_id is not None else "",
+                "width": post.get("width"),
+                "height": post.get("height"),
+                "thumbnail": str(post.get("preview_url") or "").strip(),
             }
         )
     return out
@@ -817,6 +967,20 @@ class CandidateStream:
                                     )
                                 elif backend == "e621":
                                     raw_results = _search_e621(
+                                        http,
+                                        current_query,
+                                        page=page,
+                                        page_size=40,
+                                    )
+                                elif backend == "danbooru":
+                                    raw_results = _search_danbooru(
+                                        http,
+                                        current_query,
+                                        page=page,
+                                        page_size=40,
+                                    )
+                                elif backend == "yandere":
+                                    raw_results = _search_yandere(
                                         http,
                                         current_query,
                                         page=page,
